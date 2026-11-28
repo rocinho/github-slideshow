@@ -75,7 +75,17 @@ function zeitText(ms) {
   const t = Math.floor(d / 86400);
   return t === 1 ? "gestern" : `vor ${t} Tagen`;
 }
-function waLink(text) { return "https://wa.me/?text=" + encodeURIComponent(text); }
+function waLink(text, nummer) { return "https://wa.me/" + (nummer || "") + "?text=" + encodeURIComponent(text); }
+// Handynummer -> internationale Ziffern für WhatsApp (0151… -> 49151…); null wenn ungültig
+function telNormal(eingabe) {
+  let d = String(eingabe || "").replace(/[^\d+]/g, "");
+  if (!d) return "";
+  if (d.startsWith("+")) d = d.slice(1);
+  else if (d.startsWith("00")) d = d.slice(2);
+  else if (d.startsWith("0")) d = "49" + d.slice(1);
+  return /^\d{8,15}$/.test(d) ? d : null;
+}
+const telZeigen = (d) => (d ? "+" + d : "");
 async function kopieren(text) {
   try { await navigator.clipboard.writeText(text); toast("Kopiert"); }
   catch { toast("Kopieren nicht möglich – bitte Text markieren"); }
@@ -217,8 +227,30 @@ async function firebaseApi(conf) {
       try { const s = await F.getDoc(F.doc(db, "admin", "liste")); return s.exists() && (s.data().uids || []).includes(uid); }
       catch { return false; } // kein Admin: Firebase verweigert das Lesen
     },
+    // Handynummer: liegt geschützt in telefon/{pid}, nur für die Besitzer lesbar
+    async ladeTelefon(pid) { const s = await F.getDoc(F.doc(db, "telefon", pid)); return s.exists() ? (s.data().nummer || "") : ""; },
+    async setzeTelefon(pid, nummer) {
+      if (nummer) await F.setDoc(F.doc(db, "telefon", pid), { nummer });
+      else await F.deleteDoc(F.doc(db, "telefon", pid));
+    },
+    // Freigabe pro Tausch: lesbar nur für die Beteiligten und erst, wenn angenommen
+    async teileNummer(t, feld, nummer) {
+      await F.setDoc(F.doc(db, "kontakt", t.id), { von: t.von, an: t.an, [feld]: nummer }, { merge: true });
+    },
+    async ladeKontakt(tid) {
+      try { const s = await F.getDoc(F.doc(db, "kontakt", tid)); return s.exists() ? s.data() : null; } catch { return null; }
+    },
     // Funktioniert für das eigene Profil und – mit Admin-Rechten – für fremde Profile
     async profilLoeschen(pid) {
+      try { // Telefonnummer überall entfernen (vor dem Leeren der Besitzer, sonst fehlt die Berechtigung)
+        const ts = await F.getDocs(F.query(F.collection(db, "tausch"), F.where("teilnehmer", "array-contains", pid)));
+        for (const d of ts.docs) {
+          const t = { id: d.id, ...d.data() };
+          if (t.status !== "offen" && t.status !== "angenommen") continue;
+          await F.setDoc(F.doc(db, "kontakt", t.id), { von: t.von, an: t.an, [t.von === pid ? "telVon" : "telAn"]: "" }, { merge: true }).catch(() => {});
+        }
+        await F.deleteDoc(F.doc(db, "telefon", pid)).catch(() => {});
+      } catch (e) { console.warn(e); }
       try {
         const s = await F.getDoc(F.doc(db, "privat", pid));
         if (s.exists()) {
@@ -289,6 +321,10 @@ function demoApi() {
     async meinCode(pid) { db.codes = db.codes || {}; db.codes[pid] = db.codes[pid] || genCode(12); emit(); return db.codes[pid]; },
     async wiederherstellen() { throw new Error("Im Demo-Modus gibt es keine Wiederherstellung."); },
     async binAdmin() { return false; },
+    async ladeTelefon(pid) { return (db.telefon || {})[pid] || ""; },
+    async setzeTelefon(pid, nummer) { db.telefon = db.telefon || {}; db.telefon[pid] = nummer; emit(); },
+    async teileNummer(t, feld, nummer) { db.kontakt = db.kontakt || {}; db.kontakt[t.id] = { ...(db.kontakt[t.id] || { von: t.von, an: t.an }), [feld]: nummer }; },
+    async ladeKontakt(tid) { return db.tausch[tid]?.status === "angenommen" ? (db.kontakt || {})[tid] || null : null; },
     async profilLoeschen(pid) { Object.assign(db.sammler[pid], { geloescht: true, name: "", kontakt: "", doppelte: {}, hab: [], fehlt: [], owners: [] }); emit(); },
   };
 }
@@ -302,6 +338,7 @@ const S = {
   suchNr: "", zeigeWeitere: false, admin: false, adminLoeschen: null, code: null, zeigeCode: false, loeschenBestaetigen: false, datenschutz: false, leerenBestaetigen: false,
   ob: { name: "", kontakt: "", code: "", fehler: "", laeuft: false },
   meineIds: [], tradesAlle: [], neuesProfil: false, wechsle: false,
+  telefon: {}, kontakte: {}, kontaktZeit: {},
   dirty: false, ver: 0,
 };
 let unsubTrades = null, tradesFuer = "";
@@ -319,7 +356,52 @@ function beobachteTrades() {
   if (schluessel === tradesFuer) return;
   tradesFuer = schluessel;
   if (unsubTrades) unsubTrades();
-  unsubTrades = S.api.watchTrades(ids, (ts) => { S.tradesAlle = ts; setzeTrades(); render(); }, (e) => console.error(e));
+  unsubTrades = S.api.watchTrades(ids, (ts) => { S.tradesAlle = ts; setzeTrades(); render(); kontaktSync(); }, (e) => console.error(e));
+}
+
+// Handynummern bei Tauschen freigeben bzw. zurückziehen und die des Partners laden.
+// Wer vorschlägt, gibt seine Nummer mit; wer annimmt, gibt sie beim Annehmen frei.
+// Lesen kann Firebase sie erst, wenn der Tausch angenommen ist (siehe Regeln).
+let syncLaeuft = false, syncNochmal = false;
+async function kontaktSync() {
+  if (syncLaeuft) { syncNochmal = true; return; }
+  syncLaeuft = true;
+  try {
+    let neu = false;
+    for (const t of S.tradesAlle) {
+      for (const pid of meine()) {
+        if (!t.teilnehmer.includes(pid)) continue;
+        const feld = t.von === pid ? "telVon" : "telAn";
+        if (S.telefon[pid] === undefined) S.telefon[pid] = await S.api.ladeTelefon(pid).catch(() => "");
+        const teilen = t.status === "angenommen" || (t.status === "offen" && feld === "telVon");
+        const soll = teilen ? (S.telefon[pid] || "") : "";
+        const key = `stickertausch-tel-${t.id}-${feld}`;
+        const ist = lsGet(key);
+        if (ist === soll || (ist === null && soll === "")) continue;
+        try { await S.api.teileNummer(t, feld, soll); lsSet(key, soll); } catch (e) { console.warn("Nummer teilen", e); }
+      }
+      if (t.status === "angenommen" && Date.now() - (S.kontaktZeit[t.id] || 0) > 60e3) {
+        S.kontaktZeit[t.id] = Date.now();
+        S.kontakte[t.id] = await S.api.ladeKontakt(t.id);
+        neu = true;
+      }
+    }
+    if (neu) render();
+  } finally {
+    syncLaeuft = false;
+    if (syncNochmal) { syncNochmal = false; kontaktSync(); }
+  }
+}
+async function speichereTelefon(pid, eingabe) {
+  const nr = telNormal(eingabe);
+  if (nr === null) { toast("Bitte eine gültige Handynummer eingeben, z. B. 0151 12345678"); render(); return false; }
+  try {
+    await S.api.setzeTelefon(pid, nr);
+    S.telefon[pid] = nr;
+    toast(nr ? "Handynummer gespeichert" : "Handynummer entfernt");
+    render(); kontaktSync();
+    return true;
+  } catch (e) { console.error(e); toast("Speichern hat nicht geklappt (" + (e.code || e.message) + ")"); return false; }
 }
 async function wechsleProfil(id) {
   if (id === S.meId) return;
@@ -333,7 +415,10 @@ async function wechsleProfil(id) {
 // ---------------------------------------------------------------- Speichern
 let saveTimer;
 function changeMe(mut) {
+  const listen = (m) => JSON.stringify([m.doppelte, m.hab, m.fehlt]);
+  const vorher = listen(S.me);
   mut(S.me);
+  if (listen(S.me) !== vorher) S.me.angefangen = true;
   S.me = normProfil(S.me);
   S.dirty = true;
   S.ver++;
@@ -345,7 +430,7 @@ async function flush() {
   const v = S.ver;
   const m = S.me;
   try {
-    await S.api.saveProfile(m.id, { name: m.name, kontakt: m.kontakt, doppelte: m.doppelte, erfassung: m.erfassung, hab: m.hab, fehlt: m.fehlt, gesucht: m.gesucht });
+    await S.api.saveProfile(m.id, { name: m.name, kontakt: m.kontakt, doppelte: m.doppelte, erfassung: m.erfassung, hab: m.hab, fehlt: m.fehlt, gesucht: m.gesucht, angefangen: !!m.angefangen });
     if (v === S.ver) S.dirty = false;
   } catch (e) {
     console.error(e);
@@ -486,10 +571,13 @@ function onboarding() {
     e.preventDefault();
     const name = ob.name.trim();
     if (!name) { ob.fehler = "Bitte gib einen Namen ein, damit die anderen wissen, mit wem sie tauschen."; render(); return; }
+    const tel = telNormal(ob.tel);
+    if (tel === null) { ob.fehler = "Die Handynummer sieht nicht richtig aus. Beispiel: 0151 12345678 – oder das Feld leer lassen."; render(); return; }
     ob.laeuft = true; render();
     try {
       const id = await S.api.createProfile({ name: name.slice(0, 40), kontakt: ob.kontakt.trim().slice(0, 80), doppelte: {}, erfassung: "fehlt", hab: [], fehlt: [] });
       S.ob = { name: "", kontakt: "", code: "", fehler: "", laeuft: false };
+      if (tel) { await S.api.setzeTelefon(id, tel).catch((e) => console.warn(e)); S.telefon[id] = tel; }
       mitProfilVerbinden(id);
       toast("Profil angelegt");
     } catch (err) { ob.fehler = "Anlegen hat nicht geklappt: " + err.message; ob.laeuft = false; render(); }
@@ -527,6 +615,9 @@ function onboarding() {
         h("label", { for: "ob-kontakt" }, "Wie erreicht man dich? (freiwillig)",
           h("input", { type: "text", id: "ob-kontakt", maxlength: "80", placeholder: "z. B. E-Jugend, Papa von Paul, WhatsApp-Gruppe", value: ob.kontakt, oninput: (e) => (ob.kontakt = e.target.value) })),
         h("p", { class: "klein", text: "Name und Kontakt sehen alle, die den Link haben. Bitte keine Adresse eintragen." }),
+        h("label", { for: "ob-tel" }, "Handynummer für WhatsApp (freiwillig)",
+          h("input", { type: "tel", id: "ob-tel", inputmode: "tel", autocomplete: "tel", maxlength: "20", placeholder: "z. B. 0151 12345678", value: ob.tel || "", oninput: (e) => (ob.tel = e.target.value) })),
+        h("p", { class: "klein", text: "Die Nummer sieht nur, mit wem du einen Tausch vereinbarst – erst nachdem der Vorschlag angenommen wurde. Bei Kindern bitte die Nummer eines Elternteils." }),
         h("button", { class: "btn voll", type: "submit", disabled: ob.laeuft, text: ob.laeuft ? "Einen Moment …" : "Profil anlegen" }))),
     S.api.demo ? null : h("section", { class: "karte" },
       h("h3", { class: "abschnitt-titel", text: weiteres ? "Album mit Wiederherstellungscode holen" : "Du hattest schon ein Profil?" }),
@@ -549,6 +640,7 @@ function mitProfilVerbinden(id) {
   S.me = p ? normProfil(p) : S.me;
   setzeTrades();
   beobachteTrades();
+  if (S.telefon[id] === undefined) S.api.ladeTelefon(id).then((n) => { S.telefon[id] = n; render(); }).catch(() => {});
   S.code = null; S.codeFehler = null;
   S.api.meinCode(id).then((c) => { S.code = c; render(); }).catch((e) => {
     console.warn("Wiederherstellungscode nicht verfügbar", e);
@@ -613,7 +705,8 @@ function viewAlbum() {
   // Anzeige-Modus: "fehlt" | "hab" (= Erfassungsart des Profils) oder "doppelt"
   const ansicht = S.modus === "doppelt" ? "doppelt" : me.erfassung;
   const habSet = new Set(me.hab);
-  const nochNichts = !me.gesucht.length && !anzDoppelt && (me.erfassung === "fehlt" || !me.hab.length);
+  // „–“ nur für Alben, in die noch nie etwas eingetragen wurde (ein volles Album zeigt 424/0)
+  const nochNichts = !me.gesucht.length && !anzDoppelt && !me.angefangen && (me.erfassung === "fehlt" || !me.hab.length);
 
   const wechsleErfassung = (art) => {
     S.modus = art; S.sel = null;
@@ -714,6 +807,10 @@ function viewAlbum() {
         h("input", { type: "text", id: "p-name", maxlength: "40", value: me.name, onchange: (e) => { const v = e.target.value.trim(); if (v) changeMe((m) => (m.name = v)); } })),
       h("label", { for: "p-kontakt" }, "Wie erreicht man dich?",
         h("input", { type: "text", id: "p-kontakt", maxlength: "80", value: me.kontakt, placeholder: "z. B. E-Jugend, Papa von Paul", onchange: (e) => changeMe((m) => (m.kontakt = e.target.value.trim())) })),
+      h("label", { for: "p-tel" }, "Handynummer für WhatsApp (freiwillig)",
+        h("input", { type: "tel", id: "p-tel", inputmode: "tel", autocomplete: "tel", maxlength: "20", placeholder: "z. B. 0151 12345678",
+          value: S.telefon[S.meId] ? telZeigen(S.telefon[S.meId]) : "", onchange: (e) => speichereTelefon(S.meId, e.target.value) })),
+      h("p", { class: "klein", text: "Nur sichtbar für Leute, mit denen du einen Tausch vereinbart hast – nach dem Annehmen. Feld leeren entfernt die Nummer überall. Bei Kindern bitte die Nummer eines Elternteils." }),
       h("div", { class: "aktionen" },
         h("a", { class: "btn zweit", href: waLink(teilenText), target: "_blank", rel: "noopener", text: "Liste in WhatsApp teilen" }),
         h("button", { class: "btn leise", onclick: () => kopieren(teilenText), text: "Liste kopieren" })),
@@ -848,6 +945,8 @@ function datenschutzPanel(el) {
         "Eine zufällige, anonyme Kennung deines Browsers, damit nur du dein Album ändern kannst. Wir erfahren dabei weder deine Telefonnummer noch deine E-Mail-Adresse."),
       abs("Wer sieht meine Daten?",
         "Alle, die den Link zur Tauschbörse haben, sehen deinen Namen, die Kontaktangabe und deine Sticker-Listen. Tauschvorschläge sehen nur die beiden Beteiligten in der App."),
+      abs("Handynummer",
+        "Die Angabe ist freiwillig. Deine Nummer sieht nur, wer mit dir einen Tausch vereinbart hat – und erst, nachdem der Vorschlag angenommen wurde. Das prüft die Datenbank selbst, nicht nur die App. Leerst du das Feld oder löschst dein Profil, wird die Nummer überall entfernt."),
       abs("Wo liegen die Daten?",
         "In Google Firebase (Google Ireland Ltd.), Datenbank-Standort Frankfurt. Google kann technische Daten auch in den USA verarbeiten; Google ist dafür nach dem EU-US Data Privacy Framework zertifiziert.",
         "Die Seite selbst liegt bei Netlify (Netlify Inc., USA). Beim Aufruf verarbeitet Netlify wie jeder Webserver technisch nötige Daten wie deine IP-Adresse.",
@@ -1018,10 +1117,14 @@ function tauschKarte(t) {
       h("button", { class: "btn leise klein-btn", onclick: () => act({ status: "zurueckgezogen" }, "Zurückgezogen"), text: "Zurückziehen" }));
   } else if (t.status === "angenommen" && !s.meinErledigt) {
     const txt = `Hi ${s.name}, unser Sticker-Tausch ist abgemacht: ich gebe dir ${s.gebe.join(", ") || "–"}, du gibst mir ${s.bekomme.join(", ") || "–"}. Wann passt es dir?`;
+    const k = S.kontakte[t.id] || {};
+    const nr = s.binVon ? k.telAn : k.telVon;
     aktionen = h("div", { style: "display:grid;gap:8px" },
       h("p", { class: "klein", text: "Macht aus, wann ihr tauscht – z. B. beim Training. Danach hier abhaken, dann werden deine Listen automatisch angepasst." }),
+      nr ? h("p", { class: "klein" }, `${s.name} ist per WhatsApp erreichbar: `, h("b", { class: "tel", text: telZeigen(nr) }))
+         : h("p", { class: "klein", text: `${s.name} hat keine Handynummer freigegeben. Der Knopf öffnet WhatsApp, dort wählst du den Empfänger selbst.` }),
       h("div", { class: "aktionen" },
-        h("a", { class: "btn zweit", href: waLink(txt), target: "_blank", rel: "noopener", text: "Per WhatsApp verabreden" }),
+        h("a", { class: nr ? "btn gruen" : "btn zweit", href: waLink(txt, nr), target: "_blank", rel: "noopener", text: nr ? `${s.name} per WhatsApp schreiben` : "Per WhatsApp verabreden" }),
         h("button", { class: "btn gruen", onclick: erledigen, text: "Getauscht ✓" })));
   }
 

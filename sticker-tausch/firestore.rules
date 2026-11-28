@@ -87,10 +87,60 @@ service cloud.firestore {
         && besitzt(request.resource.data.von)
         && request.resource.data.status == 'offen'
         && request.resource.data.teilnehmer == [request.resource.data.von, request.resource.data.an];
+      // Annehmen/Ablehnen nur durch den Empfänger, Zurückziehen nur durch den Absender,
+      // „Getauscht“ abhaken nur für die eigene Seite.
       allow update: if angemeldet()
         && (besitzt(resource.data.von) || besitzt(resource.data.an))
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['status', 'erledigtVon', 'erledigtAn', 'geaendert']);
+             .hasOnly(['status', 'erledigtVon', 'erledigtAn', 'geaendert'])
+        && (request.resource.data.status == resource.data.status
+          || (resource.data.status == 'offen' && request.resource.data.status in ['angenommen', 'abgelehnt'] && besitzt(resource.data.an))
+          || (resource.data.status == 'offen' && request.resource.data.status == 'zurueckgezogen' && besitzt(resource.data.von)))
+        && (request.resource.data.erledigtVon == resource.data.erledigtVon || besitzt(resource.data.von))
+        && (request.resource.data.erledigtAn == resource.data.erledigtAn || besitzt(resource.data.an));
+      allow delete: if false;
+    }
+
+    // Eigene Handynummer: nur für die Besitzer des Profils.
+    match /telefon/{pid} {
+      allow read, delete: if angemeldet() && (besitzt(pid) || istAdmin());
+      allow create, update: if angemeldet() && (besitzt(pid) || istAdmin())
+        && request.resource.data.keys().hasOnly(['nummer'])
+        && request.resource.data.nummer is string
+        && request.resource.data.nummer.size() <= 15;
+    }
+
+    // Freigegebene Nummern pro Tausch (Dokument-ID = Tausch-ID).
+    // Lesen: nur die zwei Beteiligten und erst, wenn der Tausch angenommen ist.
+    // Schreiben: jeder nur seine eigene Nummer (telVon bzw. telAn).
+    match /kontakt/{tid} {
+      function tausch() {
+        return get(/databases/$(database)/documents/tausch/$(tid)).data;
+      }
+      function telOk(feld) {
+        return !(feld in request.resource.data)
+          || (request.resource.data[feld] is string && request.resource.data[feld].size() <= 15);
+      }
+      allow get: if angemeldet()
+        && tausch().status == 'angenommen'
+        && (besitzt(resource.data.von) || besitzt(resource.data.an));
+      allow list: if false;
+      allow create: if angemeldet()
+        && exists(/databases/$(database)/documents/tausch/$(tid))
+        && request.resource.data.von == tausch().von
+        && request.resource.data.an == tausch().an
+        && request.resource.data.keys().hasOnly(['von', 'an', 'telVon', 'telAn'])
+        && telOk('telVon') && telOk('telAn')
+        && (!('telVon' in request.resource.data) || besitzt(tausch().von))
+        && (!('telAn' in request.resource.data) || besitzt(tausch().an));
+      allow update: if angemeldet()
+        && request.resource.data.von == resource.data.von
+        && request.resource.data.an == resource.data.an
+        && telOk('telVon') && telOk('telAn')
+        && (istAdmin()
+          || (besitzt(resource.data.von) && besitzt(resource.data.an))
+          || (besitzt(resource.data.von) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['telVon']))
+          || (besitzt(resource.data.an) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['telAn'])));
       allow delete: if false;
     }
   }

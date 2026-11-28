@@ -117,6 +117,12 @@ Tauschvorschläge und einen eigenen Wiederherstellungscode (für jedes Kind eine
 Neue Vorschläge beim gerade nicht gewählten Kind zeigt eine Zahl am Namen. Geschwister
 tauchen gegenseitig als Tauschpartner auf.
 
+**Handynummer (freiwillig):** Wer eine Nummer einträgt (beim Anlegen oder unter *Dein Profil*),
+gibt sie nur bei **angenommenen** Tauschen frei: Der Vorschlagende gibt sie mit dem Vorschlag
+mit, der Empfänger beim Annehmen. Erst dann sehen beide die Nummer des anderen und einen
+Knopf „Per WhatsApp schreiben“, der direkt den richtigen Chat öffnet. Das erzwingen die
+Firebase-Regeln, nicht nur die App. Feld leeren oder Profil löschen entfernt die Nummer überall.
+
 **Benachrichtigungen:** Die App verschickt keine Push-Nachrichten. Nach dem Senden
 eines Vorschlags gibt es deshalb den Knopf „Per WhatsApp Bescheid sagen“.
 
@@ -141,7 +147,7 @@ Browser. Lokal starten: im Ordner `python3 -m http.server 8080` und
 
 **Aufräumen nach der Saison:** In der Firebase-Konsole unter *Firestore Database*
 alle Sammlungen löschen (`sammler`, `tausch`, `privat`, `wiederherstellung`, `beitritt`,
-ggf. `kopplung`). Das versprichst du auch im Datenschutzhinweis.
+`telefon`, `kontakt`, ggf. `kopplung`). Das versprichst du auch im Datenschutzhinweis.
 
 ## Datenschutz
 

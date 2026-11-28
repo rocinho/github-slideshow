@@ -268,6 +268,7 @@ details.archiv summary { cursor: pointer; color: var(--muted); font-weight: 600;
 .admin-karte { border: 1.5px dashed var(--muted); box-shadow: none; }
 .hinweis-karte.leise { border: 1px solid var(--line); background: var(--surface); }
 .code-gross { font: 800 clamp(1.6rem, 8vw, 2.3rem)/1.1 var(--f-display); letter-spacing: .08em; font-variant-numeric: tabular-nums; user-select: all; overflow-wrap: anywhere; }
+.tel { font-variant-numeric: tabular-nums; user-select: all; white-space: nowrap; }
 .fuss { text-align: center; padding: 4px 0 8px; }
 .link-btn { border: 0; background: none; color: var(--muted); text-decoration: underline; font-size: .86rem; padding: 6px; }
 .schritte { margin: 0; padding-left: 1.3em; display: grid; gap: 6px; color: var(--muted); }
