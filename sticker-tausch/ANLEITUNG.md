@@ -122,6 +122,22 @@ Browser. Lokal starten: im Ordner `python3 -m http.server 8080` und
 **Aufräumen nach der Saison:** In der Firebase-Konsole unter *Firestore Database*
 die Sammlungen `sammler`, `tausch` und `kopplung` löschen.
 
+## Wie viele können mitmachen?
+
+Der kostenlose Firebase-Tarif erlaubt 50.000 Lesezugriffe und 20.000 Speichervorgänge pro Tag.
+Die App spart dabei: Sie merkt sich alle Profile auf dem Handy und lädt beim nächsten Öffnen nur
+die Profile, die sich seitdem geändert haben. Mehrere Tipps kurz hintereinander werden als ein
+Speichervorgang verschickt.
+
+- **Bis etwa 300 Sammler** reicht der kostenlose Tarif im Normalbetrieb.
+- **Am Starttag** wird es am knappsten: Wer zum ersten Mal öffnet, lädt einmal alle Profile.
+  Melden sich an einem Tag 300 Leute neu an, sind das rund 45.000 Lesezugriffe.
+- **Wenn das Limit erreicht ist**, zeigt die App bis zum nächsten Morgen (ca. 9 Uhr) „Keine
+  Verbindung“. Es geht nichts verloren.
+- **Sicherheitsnetz:** In der Firebase-Konsole unten links auf **Upgrade → Blaze** umstellen und
+  unter *Budgets & Alerts* ein Budget von z. B. 1 € anlegen. Bis zu den kostenlosen Mengen bleibt
+  es gratis, darüber kosten 100.000 Lesezugriffe etwa 6 Cent.
+
 ## Probleme?
 
 | Meldung | Lösung |

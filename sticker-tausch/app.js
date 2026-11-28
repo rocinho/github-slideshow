@@ -115,6 +115,13 @@ function normProfil(p) {
 }
 const tsMs = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : typeof v === "number" ? v : Date.now());
 
+// Nur das Nötigste zwischenspeichern (die jeweils abgeleitete Liste rechnet normProfil neu aus).
+function schlank(p) {
+  const { erstellt, gesucht, kopplung, ...r } = p;
+  if (r.erfassung === "fehlt") delete r.hab; else delete r.fehlt;
+  return r;
+}
+
 // ---------------------------------------------------------------- Firebase
 async function firebaseApi(conf) {
   const V = "10.12.2";
@@ -127,6 +134,10 @@ async function firebaseApi(conf) {
   const app = A.initializeApp(conf);
   const auth = U.getAuth(app);
   const db = F.getFirestore(app);
+  if (CFG.emulator) { // nur für lokale Tests mit dem Firebase-Emulator
+    U.connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
+    F.connectFirestoreEmulator(db, "127.0.0.1", 8080);
+  }
   let uid = null;
   const mapTrade = (d) => { const x = d.data(); return { id: d.id, ...x, erstellt: tsMs(x.erstellt), geaendert: tsMs(x.geaendert) }; };
   return {
@@ -146,8 +157,36 @@ async function firebaseApi(conf) {
       return ref.id;
     },
     saveProfile: (id, patch) => F.updateDoc(F.doc(db, "sammler", id), { ...patch, geaendert: F.serverTimestamp() }),
+    // Spart Lesezugriffe: Profile werden auf dem Gerät zwischengespeichert, beim
+    // nächsten Öffnen lädt die App nur Profile, die sich seitdem geändert haben.
     watchProfiles(cb, err) {
-      return F.onSnapshot(F.collection(db, "sammler"), (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() }))), err);
+      const KEY = "stickertausch-cache-" + conf.projectId;
+      const WOCHE = 7 * 864e5;
+      let cache = null;
+      try { cache = JSON.parse(lsGet(KEY)); } catch { cache = null; }
+      if (!cache || cache.v !== 1 || !cache.profile || Date.now() - (cache.voll || 0) > WOCHE) {
+        cache = { v: 1, voll: Date.now(), seit: 0, profile: {} }; // einmal pro Woche komplett neu laden
+      }
+      const map = new Map(Object.entries(cache.profile));
+      if (map.size) setTimeout(() => cb([...map.values()]), 0); // sofort aus dem Zwischenspeicher anzeigen
+      const ab = cache.seit ? cache.seit - 5000 : 0;
+      const q = F.query(F.collection(db, "sammler"), F.where("geaendert", ">=", F.Timestamp.fromMillis(ab)));
+      let timer;
+      const merken = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => { cache.profile = Object.fromEntries(map); lsSet(KEY, JSON.stringify(cache)); }, 1000);
+      };
+      return F.onSnapshot(q, (snap) => {
+        for (const ch of snap.docChanges()) {
+          if (ch.type === "removed") continue; // eigene, noch nicht bestätigte Änderung – Profil bleibt
+          const d = ch.doc.data({ serverTimestamps: "estimate" });
+          const ms = tsMs(d.geaendert);
+          if (!ch.doc.metadata.hasPendingWrites && ms > (cache.seit || 0)) cache.seit = ms;
+          map.set(ch.doc.id, schlank({ id: ch.doc.id, ...d, geaendert: ms }));
+        }
+        merken();
+        cb([...map.values()]);
+      }, err);
     },
     watchTrades(pid, cb, err) {
       const q = F.query(F.collection(db, "tausch"), F.where("teilnehmer", "array-contains", pid));
@@ -248,7 +287,7 @@ function changeMe(mut) {
   S.dirty = true;
   S.ver++;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(flush, 600);
+  saveTimer = setTimeout(flush, 1500); // mehrere Tipps hintereinander = ein Speichervorgang
   render();
 }
 async function flush() {
