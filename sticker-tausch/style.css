@@ -224,6 +224,11 @@ textarea { resize: vertical; min-height: 64px; }
 .pill.nein { background: var(--bg); color: var(--muted); }
 .match-zeile { display: grid; grid-template-columns: 7.2em 1fr; gap: 8px; align-items: start; font-size: .88rem; }
 .match-zeile > span { color: var(--muted); padding-top: 4px; }
+.filter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-chip { border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 7px 12px; font-weight: 600; font-size: .9rem; display: inline-flex; align-items: center; gap: 6px; }
+.filter-chip[aria-pressed="true"] { background: var(--rot); border-color: var(--rot); color: var(--on-rot); }
+.filter-zahl { font: 700 .75rem/18px var(--f-body); min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--bg); color: var(--muted); text-align: center; }
+.filter-chip[aria-pressed="true"] .filter-zahl { background: rgba(255,255,255,.25); color: inherit; }
 .liste { display: grid; gap: 10px; }
 .leer { text-align: center; color: var(--muted); padding: 22px 10px; border: 1.5px dashed var(--line); border-radius: var(--r); }
 

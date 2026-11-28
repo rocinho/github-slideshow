@@ -338,6 +338,7 @@ const S = {
   suchNr: "", zeigeWeitere: false, admin: false, adminLoeschen: null, code: null, zeigeCode: false, loeschenBestaetigen: false, datenschutz: false, leerenBestaetigen: false,
   ob: { name: "", kontakt: "", code: "", fehler: "", laeuft: false },
   meineIds: [], tradesAlle: [], neuesProfil: false, wechsle: false,
+  partnerFilter: lsGet("stickertausch-partnerfilter") || "alle",
   telefon: {}, kontakte: {}, kontaktZeit: {},
   dirty: false, ver: 0,
 };
@@ -890,9 +891,17 @@ function renderStepper() {
 }
 
 // ---------- Tauschpartner
+const PARTNER_FILTER = [
+  ["alle", "Alle", (r) => r.a.length || r.b.length],
+  ["beide", "Tausch passt", (r) => r.a.length && r.b.length],
+  ["fuermich", "Hat was für mich", (r) => r.a.length],
+  ["vonmir", "Braucht was von mir", (r) => r.b.length],
+];
 function viewPartner() {
   const rank = partnerRanking();
-  const mitTreffer = rank.filter((r) => r.a.length || r.b.length);
+  const filter = PARTNER_FILTER.find((f) => f[0] === S.partnerFilter) || PARTNER_FILTER[0];
+  const mitTreffer = rank.filter((r) => filter[2](r));
+  const anzahl = (f) => rank.filter((r) => f[2](r)).length;
   const ohne = rank.filter((r) => !r.a.length && !r.b.length);
   const meLeer = !S.me.gesucht.length && !Object.keys(S.me.doppelte).length;
 
@@ -916,10 +925,17 @@ function viewPartner() {
         h("input", { type: "text", id: "suchnr", inputmode: "numeric", placeholder: "Nummer eingeben, z. B. 42", value: S.suchNr, oninput: (e) => { S.suchNr = e.target.value; render(); } })),
       suchErg),
     meLeer ? h("p", { class: "leer", text: "Tippe zuerst unter „Mein Album“ an, welche Sticker dir fehlen und welche du doppelt hast. Dann siehst du hier, wer zu dir passt." }) : null,
-    h("h3", { class: "abschnitt-titel", text: `Passende Partner (${mitTreffer.length})` }),
+    h("div", { class: "filter-chips", role: "group", "aria-label": "Partner filtern" },
+      PARTNER_FILTER.map((f) => h("button", {
+        class: "filter-chip", "aria-pressed": String(f === filter),
+        onclick: () => { S.partnerFilter = f[0]; lsSet("stickertausch-partnerfilter", f[0]); render(); },
+      }, f[1], h("span", { class: "filter-zahl", text: anzahl(f) })))),
+    h("h3", { class: "abschnitt-titel", text: `${filter[0] === "alle" ? "Passende Partner" : filter[1]} (${mitTreffer.length})` }),
     mitTreffer.length
       ? h("div", { class: "liste" }, mitTreffer.map(partnerKarte))
-      : h("p", { class: "leer", text: andere().length ? "Gerade passt niemand. Schau später nochmal rein – jeden Tag kommen neue Sammler dazu." : "Noch niemand sonst eingetragen. Teil den Link in der WhatsApp-Gruppe!" }),
+      : h("p", { class: "leer", text: !andere().length ? "Noch niemand sonst eingetragen. Teil den Link in der WhatsApp-Gruppe!"
+          : filter[0] === "alle" ? "Gerade passt niemand. Schau später nochmal rein – jeden Tag kommen neue Sammler dazu."
+          : "Für diesen Filter gibt es gerade niemanden. Tipp auf „Alle“, um alle passenden Partner zu sehen." }),
     ohne.length ? h("details", { class: "archiv", open: S.zeigeWeitere || null, ontoggle: (e) => (S.zeigeWeitere = e.target.open) },
       h("summary", { text: `Weitere Sammler ohne Treffer (${ohne.length})` }),
       h("div", { class: "liste", style: "margin-top:10px" }, ohne.map(partnerKarte))) : null,
