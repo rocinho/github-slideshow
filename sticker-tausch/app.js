@@ -355,6 +355,13 @@ function sicht(t) { // Tausch aus meiner Sicht
     meinErledigt: binVon ? t.erledigtVon : t.erledigtAn,
   };
 }
+function vorschlagText(anName, biete, wunsch, erinnerung) {
+  return `Hi ${anName}, ich hab dir ${erinnerung ? "vor kurzem " : ""}in der ${CFG.titel} einen Tausch vorgeschlagen` +
+    (biete.length ? ` – ich biete dir ${biete.join(", ")}` : "") +
+    (wunsch.length ? `${biete.length ? " und" : " –"} hätte gern ${wunsch.join(", ")}` : "") +
+    `. Schau unter „Vorschläge“: ${APP_URL}`;
+}
+
 function offeneAufgaben() {
   return S.trades.filter((t) => (t.status === "offen" && t.an === S.meId) || (t.status === "angenommen" && !sicht(t).meinErledigt)).length;
 }
@@ -494,6 +501,19 @@ function mitProfilVerbinden(id) {
 // Hinweise oben im Album: Code sichern, App auf den Home-Bildschirm
 function hinweisKarten() {
   const out = [];
+  const neu = S.trades.filter((t) => t.status === "offen" && t.an === S.meId);
+  const vereinbart = S.trades.filter((t) => t.status === "angenommen" && !sicht(t).meinErledigt);
+  if (neu.length || vereinbart.length) {
+    const namen = [...new Set(neu.map((t) => sicht(t).name))];
+    const zeilen = [
+      neu.length ? `${namen.join(", ")} ${namen.length === 1 ? "will" : "wollen"} mit dir tauschen (${neu.length} ${neu.length === 1 ? "Vorschlag" : "Vorschläge"}).` : null,
+      vereinbart.length ? `${vereinbart.length} ${vereinbart.length === 1 ? "Tausch ist" : "Tausche sind"} vereinbart und ${vereinbart.length === 1 ? "wartet" : "warten"} auf die Übergabe.` : null,
+    ].filter(Boolean);
+    out.push(h("section", { class: "karte hinweis-karte tausch-hinweis" },
+      h("h2", { text: neu.length ? "Neue Tauschvorschläge!" : "Tausch steht an" }),
+      zeilen.map((z) => h("p", { text: z })),
+      h("button", { class: "btn voll", onclick: () => { S.tab = "tausch"; render(); window.scrollTo(0, 0); }, text: "Ansehen" })));
+  }
   if (S.codeFehler && !S.api.demo) {
     out.push(h("section", { class: "karte hinweis-karte" },
       h("h3", { class: "abschnitt-titel", text: "Wiederherstellungscode fehlt" }),
@@ -824,13 +844,14 @@ function renderSheet() {
   let unten;
   if (S.gesendet) {
     const g = S.gesendet;
-    const txt = `Hi ${p.name}, ich hab dir in der ${CFG.titel}-App einen Tausch vorgeschlagen` +
-      (g.biete.length ? ` – ich biete dir ${g.biete.join(", ")}` : "") +
-      (g.wunsch.length ? ` und hätte gern ${g.wunsch.join(", ")}` : "") + `. Schau mal rein: ${APP_URL}`;
-    unten = h("div", { class: "entwurf" },
-      h("p", {}, h("b", { text: "Gesendet! " }), `${p.name} sieht den Vorschlag beim nächsten Öffnen der App. Sag am besten kurz Bescheid:`),
+    const txt = vorschlagText(p.name, g.biete, g.wunsch, false);
+    unten = h("div", { class: "entwurf bescheid" },
+      h("h3", { text: "Gesendet – jetzt noch Bescheid sagen!" }),
+      h("p", { text: `${p.name} bekommt keine Benachrichtigung und sieht deinen Vorschlag erst beim nächsten Öffnen der App. Schick am besten gleich eine kurze WhatsApp:` }),
+      h("p", { class: "nachricht", text: txt }),
+      h("a", { class: "btn gruen voll", href: waLink(txt), target: "_blank", rel: "noopener", text: `${p.name} per WhatsApp Bescheid sagen` }),
       h("div", { class: "aktionen" },
-        h("a", { class: "btn gruen", href: waLink(txt), target: "_blank", rel: "noopener", text: "Per WhatsApp Bescheid sagen" }),
+        h("button", { class: "btn leise", onclick: () => kopieren(txt), text: "Text kopieren" }),
         h("button", { class: "btn leise", onclick: zu, text: "Fertig" })));
   } else {
     const leer = !E.biete.size && !E.wunsch.size;
@@ -918,6 +939,7 @@ function tauschKarte(t) {
       h("button", { class: "btn leise", onclick: () => act({ status: "abgelehnt" }, "Abgelehnt"), text: "Ablehnen" }));
   } else if (t.status === "offen" && s.binVon) {
     aktionen = h("div", { class: "aktionen" },
+      h("a", { class: "btn zweit klein-btn", href: waLink(vorschlagText(s.name, t.biete, t.wunsch, true)), target: "_blank", rel: "noopener", text: "Per WhatsApp erinnern" }),
       h("button", { class: "btn leise klein-btn", onclick: () => act({ status: "zurueckgezogen" }, "Zurückgezogen"), text: "Zurückziehen" }));
   } else if (t.status === "angenommen" && !s.meinErledigt) {
     const txt = `Hi ${s.name}, unser Sticker-Tausch ist abgemacht: ich gebe dir ${s.gebe.join(", ") || "–"}, du gibst mir ${s.bekomme.join(", ") || "–"}. Wann passt es dir?`;
