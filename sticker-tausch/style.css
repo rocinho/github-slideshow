@@ -130,6 +130,7 @@ textarea { resize: vertical; min-height: 64px; }
 
 /* Umschalter */
 .segment { display: grid; grid-template-columns: 1fr 1fr; background: var(--bg); border: 1.5px solid var(--line); border-radius: 11px; padding: 3px; gap: 3px; }
+.segment.drei { grid-template-columns: repeat(3, 1fr); }
 .segment button { border: 0; background: transparent; border-radius: 8px; padding: 10px 6px; font-weight: 700; color: var(--muted); }
 .segment button[aria-pressed="true"] { background: var(--rot); color: var(--on-rot); }
 
@@ -146,6 +147,9 @@ textarea { resize: vertical; min-height: 64px; }
 .tile:active { transform: scale(.94); }
 .tile.fehlt { border-style: dashed; background: transparent; }
 .tile.hab { background: var(--gruen); border-color: var(--gruen); color: var(--on-gruen); }
+/* Ansicht "Fehlt mir": Fehlende springen ins Auge, Vorhandene treten zurück */
+.ansicht-fehlt .tile.fehlt { border: 2px dashed var(--rot); background: var(--rot-hell); color: var(--rot); }
+.ansicht-fehlt .tile.hab { background: var(--gruen-hell); border: 1.5px solid var(--gruen-hell); color: var(--gruen); }
 .tile.doppelt { background: var(--rot); border-color: var(--rot); color: var(--on-rot); }
 .tile .badge {
   position: absolute; top: -7px; right: -7px; min-width: 20px; height: 20px; padding: 0 5px;
@@ -163,6 +167,8 @@ textarea { resize: vertical; min-height: 64px; }
 .legende i { display: inline-block; width: 13px; height: 15px; border-radius: 3px; vertical-align: -3px; margin-right: 5px; border: 1.5px solid var(--line); }
 .legende i { border-style: dashed; }
 .legende i.h { background: var(--gruen); border: 1.5px solid var(--gruen); }
+.legende i.hl { background: var(--gruen-hell); border: 1.5px solid var(--gruen-hell); }
+.legende i.f { background: var(--rot-hell); border: 2px dashed var(--rot); }
 .legende i.d { background: var(--rot); border: 1.5px solid var(--rot); }
 .legende i.t { background: var(--gold-hell); border: 2px solid var(--gold); }
 .legende i.w { border-style: solid; }
