@@ -7,6 +7,7 @@ const CFG = Object.assign(
 );
 const N = Math.max(1, parseInt(CFG.anzahlSticker, 10) || 200);
 const APP_URL = location.href.split("#")[0];
+const ALLE = Array.from({ length: N }, (_, i) => i + 1);
 
 // ---------------------------------------------------------------- Helfer
 function h(tag, attrs, ...kids) {
@@ -94,8 +95,17 @@ function toast(msg) {
 function normProfil(p) {
   const doppelte = {};
   for (const [k, v] of Object.entries(p.doppelte || {})) if (+v > 0 && +k >= 1 && +k <= N) doppelte[+k] = +v;
-  const gesucht = sortNum(new Set((p.gesucht || []).map(Number).filter((n) => n >= 1 && n <= N && !doppelte[n])));
-  return { ...p, name: String(p.name || "Ohne Namen").slice(0, 40), kontakt: String(p.kontakt || "").slice(0, 80), doppelte, gesucht };
+  // "hab" = alle Sticker, die man besitzt. Gesucht ist automatisch alles andere –
+  // aber erst, wenn jemand angefangen hat (sonst würde ein leeres Profil alles suchen).
+  let habRoh = Array.isArray(p.hab) ? p.hab : null;
+  if (!habRoh) {
+    const g = new Set((p.gesucht || []).map(Number));
+    habRoh = g.size ? ALLE.filter((n) => !g.has(n)) : [];
+  }
+  const habSet = new Set(habRoh.map(Number).filter((n) => n >= 1 && n <= N));
+  for (const k of Object.keys(doppelte)) habSet.add(+k);
+  const gesucht = habSet.size ? ALLE.filter((n) => !habSet.has(n)) : [];
+  return { ...p, name: String(p.name || "Ohne Namen").slice(0, 40), kontakt: String(p.kontakt || "").slice(0, 80), doppelte, hab: sortNum(habSet), gesucht };
 }
 const tsMs = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : typeof v === "number" ? v : Date.now());
 
@@ -157,7 +167,7 @@ async function firebaseApi(conf) {
 
 // ---------------------------------------------------------------- Demo
 function demoApi() {
-  const KEY = "stickertausch-demo-v1";
+  const KEY = "stickertausch-demo-v2";
   const ich = "demo-ich";
   let db;
   try { db = JSON.parse(lsGet(KEY)); } catch { db = null; }
@@ -177,9 +187,10 @@ function demoApi() {
     const sammler = {};
     namen.forEach(([n, k], i) => {
       const doppelte = {};
-      pick(14 + i * 3).forEach((x) => (doppelte[x] = 1 + Math.floor(rnd() * 3)));
-      const gesucht = pick(20 + i * 4).filter((x) => !doppelte[x]);
-      sammler["bsp" + i] = { id: "bsp" + i, name: n + " (Beispiel)", kontakt: k, doppelte, gesucht, owners: ["bsp" + i], beispiel: true };
+      const hab = pick(Math.floor(N * (0.35 + i * 0.1)));
+      hab.forEach((x) => { if (rnd() < 0.12) doppelte[x] = 1 + Math.floor(rnd() * 3); });
+      Object.keys(doppelte).forEach((x) => { if (!hab.includes(+x)) delete doppelte[x]; });
+      sammler["bsp" + i] = { id: "bsp" + i, name: n + " (Beispiel)", kontakt: k, doppelte, hab, owners: ["bsp" + i], beispiel: true };
     });
     return { sammler, tausch: {} };
   }
@@ -215,7 +226,7 @@ function demoApi() {
 const S = {
   api: null, uid: null, meId: null, me: null,
   profiles: new Map(), trades: [], bereit: false, fehler: null,
-  tab: "album", modus: "suche", sel: null, quick: "", quickFehler: "",
+  tab: "album", modus: "hab", quickOffen: false, sel: null, quick: "", quickFehler: "",
   partner: null, entwurf: { biete: new Set(), wunsch: new Set(), msg: "" }, gesendet: null,
   suchNr: "", zeigeWeitere: false, kopplungCode: null, leerenBestaetigen: false,
   ob: { name: "", kontakt: "", code: "", fehler: "", laeuft: false },
@@ -238,7 +249,7 @@ async function flush() {
   const v = S.ver;
   const m = S.me;
   try {
-    await S.api.saveProfile(m.id, { name: m.name, kontakt: m.kontakt, doppelte: m.doppelte, gesucht: m.gesucht });
+    await S.api.saveProfile(m.id, { name: m.name, kontakt: m.kontakt, doppelte: m.doppelte, hab: m.hab, gesucht: m.gesucht });
     if (v === S.ver) S.dirty = false;
   } catch (e) {
     console.error(e);
@@ -356,7 +367,7 @@ function onboarding() {
     if (!name) { ob.fehler = "Bitte gib einen Namen ein, damit die anderen wissen, mit wem sie tauschen."; render(); return; }
     ob.laeuft = true; render();
     try {
-      const id = await S.api.createProfile({ name: name.slice(0, 40), kontakt: ob.kontakt.trim().slice(0, 80), doppelte: {}, gesucht: [] });
+      const id = await S.api.createProfile({ name: name.slice(0, 40), kontakt: ob.kontakt.trim().slice(0, 80), doppelte: {}, hab: [] });
       mitProfilVerbinden(id);
       toast("Profil angelegt");
     } catch (err) { ob.fehler = "Anlegen hat nicht geklappt: " + err.message; ob.laeuft = false; render(); }
@@ -374,7 +385,7 @@ function onboarding() {
       h("h2", { text: "Doppelte weg, Lücken zu" }),
       h("p", { class: "lead", text: `Hier tauscht der ${CFG.verein || "Verein"} seine Sammelsticker. Leg dein Profil an – das dauert 10 Sekunden.` }),
       h("ol", { class: "schritte" },
-        h("li", {}, h("b", { text: "Eintragen: " }), "welche Nummern du suchst und welche du doppelt hast."),
+        h("li", {}, h("b", { text: "Antippen: " }), "welche Sticker du hast und welche doppelt sind. Was fehlt, weiß die App dann von selbst."),
         h("li", {}, h("b", { text: "Partner finden: " }), "die App zeigt, wer deine Nummern hat und deine Doppelten braucht."),
         h("li", {}, h("b", { text: "Vorschlag schicken, " }), "annehmen lassen und beim Training tauschen.")),
       h("form", { class: "karte", style: "box-shadow:none", onsubmit: anlegen },
@@ -408,8 +419,8 @@ function mitProfilVerbinden(id) {
 function viewAlbum() {
   const me = S.me;
   const anzDoppelt = Object.values(me.doppelte).reduce((a, b) => a + b, 0);
-  const passend = partnerRanking().filter((r) => r.a.length || r.b.length).length;
-  const suche = S.modus === "suche";
+  const habModus = S.modus !== "doppelt";
+  const habSet = new Set(me.hab);
 
   const quickAdd = (e) => {
     e.preventDefault();
@@ -418,67 +429,71 @@ function viewAlbum() {
     S.quickFehler = falsch.length ? `Übersprungen: ${falsch.join(", ")}` : "";
     S.quick = "";
     changeMe((m) => {
-      for (const n of suche ? nums : alle) {
-        if (suche) { if (!m.doppelte[n]) m.gesucht.push(n); }
-        else { m.doppelte[n] = (m.doppelte[n] || 0) + 1; m.gesucht = m.gesucht.filter((x) => x !== n); }
+      for (const n of habModus ? nums : alle) {
+        if (!habModus) m.doppelte[n] = (m.doppelte[n] || 0) + 1;
+        m.hab.push(n);
       }
     });
-    const k = suche ? nums.length : alle.length;
-    toast(suche ? `${k} ${k === 1 ? "Nummer" : "Nummern"} als gesucht eingetragen` : `${k} ${k === 1 ? "Doppelter" : "Doppelte"} eingetragen`);
+    const k = habModus ? nums.length : alle.length;
+    toast(habModus ? `${k} ${k === 1 ? "Sticker" : "Sticker"} als vorhanden markiert` : `${k} ${k === 1 ? "Doppelter" : "Doppelte"} eingetragen`);
   };
 
   const tippen = (n) => {
-    if (suche) {
+    if (habModus) {
       changeMe((m) => {
-        if (m.gesucht.includes(n)) m.gesucht = m.gesucht.filter((x) => x !== n);
-        else { m.gesucht.push(n); delete m.doppelte[n]; }
+        if (m.hab.includes(n)) { m.hab = m.hab.filter((x) => x !== n); delete m.doppelte[n]; }
+        else m.hab.push(n);
       });
     } else {
       S.sel = n;
-      changeMe((m) => { m.doppelte[n] = (m.doppelte[n] || 0) + 1; m.gesucht = m.gesucht.filter((x) => x !== n); });
+      changeMe((m) => { m.doppelte[n] = (m.doppelte[n] || 0) + 1; m.hab.push(n); });
     }
   };
 
   const raster = h("div", { class: "raster", role: "group", "aria-label": "Sticker-Nummern" });
   for (let n = 1; n <= N; n++) {
+    if (N > 60 && (n - 1) % 50 === 0) raster.append(h("div", { class: "raster-label", text: `${n} – ${Math.min(n + 49, N)}` }));
     const d = me.doppelte[n] || 0;
-    const g = me.gesucht.includes(n);
-    const cls = ["tile", d ? "doppelt" : "", g ? "gesucht" : "", !suche && S.sel === n ? "sel" : ""].join(" ");
-    const lab = `Nummer ${n}` + (d ? `, ${d} doppelt` : g ? ", gesucht" : "");
-    raster.append(h("button", { class: cls, "aria-label": lab, onclick: () => tippen(n) }, String(n), d > 1 ? h("span", { class: "badge", text: "×" + d }) : null));
+    const hat = habSet.has(n);
+    const cls = ["tile", d ? "doppelt" : hat ? "hab" : "fehlt", !habModus && S.sel === n ? "sel" : ""].join(" ");
+    const lab = `Nummer ${n}` + (d ? `, ${d} doppelt` : hat ? ", hab ich" : ", fehlt");
+    raster.append(h("button", { class: cls, "aria-label": lab, "aria-pressed": habModus ? String(hat) : null, onclick: () => tippen(n) },
+      String(n), d ? h("span", { class: "badge", text: "×" + d }) : null));
   }
 
   const teilenText = [
     `${CFG.titel} – meine Liste (${me.name})`,
-    me.gesucht.length ? `Ich suche: ${liste(me.gesucht)}` : null,
+    me.gesucht.length ? `Mir fehlen: ${liste(me.gesucht, 500)}` : null,
     Object.keys(me.doppelte).length ? `Doppelt: ${sortNum(Object.keys(me.doppelte)).map((n) => (me.doppelte[n] > 1 ? `${n} (${me.doppelte[n]}×)` : n)).join(", ")}` : null,
     `Tauschen: ${APP_URL}`,
   ].filter(Boolean).join("\n");
 
   return [
     h("div", { class: "stats" },
-      h("div", { class: "stat rot" }, h("b", { text: me.gesucht.length }), h("span", { text: "suche ich" })),
-      h("div", { class: "stat" }, h("b", { text: anzDoppelt }), h("span", { text: "Doppelte" })),
-      h("div", { class: "stat gold" }, h("b", { text: passend }), h("span", { text: "passende Partner" }))),
+      h("div", { class: "stat gruen" }, h("b", { text: me.hab.length }), h("span", { text: `von ${N} hab ich` })),
+      h("div", { class: "stat" }, h("b", { text: me.hab.length ? N - me.hab.length : "–" }), h("span", { text: "fehlen noch" })),
+      h("div", { class: "stat rot" }, h("b", { text: anzDoppelt }), h("span", { text: "Doppelte" }))),
 
     h("section", { class: "karte" },
-      h("div", { class: "segment", role: "group", "aria-label": "Was trägst du ein?" },
-        h("button", { "aria-pressed": String(suche), onclick: () => { S.modus = "suche"; S.sel = null; render(); } }, "Suche ich"),
-        h("button", { "aria-pressed": String(!suche), onclick: () => { S.modus = "doppelt"; render(); } }, "Hab ich doppelt")),
-      h("p", { class: "klein", text: suche
-        ? "Tippe alle Nummern an, die dir noch fehlen. Nochmal tippen nimmt sie wieder raus."
-        : "Jedes Antippen zählt +1. Mit dem Minus unten korrigierst du." }),
-      h("form", { class: "zeile", onsubmit: quickAdd },
-        h("input", { type: "text", id: "quick", class: "wachsen", inputmode: "text", autocomplete: "off",
-          placeholder: suche ? "Schnell eintippen: 4, 17, 30-35" : "Doppelte eintippen: 8, 8, 21", value: S.quick,
-          oninput: (e) => (S.quick = e.target.value), "aria-label": "Nummern eintippen" }),
-        h("button", { class: "btn", type: "submit", text: "Eintragen" })),
-      S.quickFehler ? h("p", { class: "fehler", text: S.quickFehler }) : null,
+      h("div", { class: "segment", role: "group", "aria-label": "Was tippst du an?" },
+        h("button", { "aria-pressed": String(habModus), onclick: () => { S.modus = "hab"; S.sel = null; render(); } }, "Hab ich"),
+        h("button", { "aria-pressed": String(!habModus), onclick: () => { S.modus = "doppelt"; render(); } }, "Doppelt")),
+      h("p", { class: "klein", text: habModus
+        ? "Tippe alle Sticker an, die du schon hast. Alles, was grau bleibt, sucht die App automatisch für dich. Nochmal tippen nimmt es wieder raus."
+        : "Jedes Antippen zählt einen Doppelten mehr. Mit dem Minus unten korrigierst du." }),
       h("div", { class: "legende" },
-        h("span", {}, h("i", { class: "g" }), "suche ich"),
-        h("span", {}, h("i", { class: "d" }), "doppelt (×2 = zweimal übrig)"),
-        h("span", {}, h("i"), "hab ich / egal")),
-      raster),
+        h("span", {}, h("i", { class: "h" }), "hab ich"),
+        h("span", {}, h("i", { class: "d" }), "doppelt (×2 = zwei übrig)"),
+        h("span", {}, h("i"), "fehlt mir")),
+      raster,
+      h("details", { class: "archiv", open: S.quickOffen || null, ontoggle: (e) => (S.quickOffen = e.target.open) },
+        h("summary", { text: "Lieber Nummern eintippen?" }),
+        h("form", { class: "zeile", style: "margin-top:8px", onsubmit: quickAdd },
+          h("input", { type: "text", id: "quick", class: "wachsen", inputmode: "text", autocomplete: "off",
+            placeholder: habModus ? "z. B. 1-40, 57, 101-120" : "z. B. 8, 8, 21", value: S.quick,
+            oninput: (e) => (S.quick = e.target.value), "aria-label": "Nummern eintippen" }),
+          h("button", { class: "btn", type: "submit", text: "Eintragen" })),
+        S.quickFehler ? h("p", { class: "fehler", text: S.quickFehler }) : null)),
 
     h("section", { class: "karte" },
       h("h3", { class: "abschnitt-titel", text: "Dein Profil" }),
@@ -495,9 +510,9 @@ function viewAlbum() {
         class: "btn leise klein-btn", onclick: () => {
           if (!S.leerenBestaetigen) { S.leerenBestaetigen = true; render(); setTimeout(() => { S.leerenBestaetigen = false; render(); }, 4000); return; }
           S.leerenBestaetigen = false;
-          changeMe((m) => { m.doppelte = {}; m.gesucht = []; });
-          toast("Listen geleert");
-        }, text: S.leerenBestaetigen ? "Wirklich alles löschen? Nochmal tippen" : "Beide Listen leeren" })),
+          changeMe((m) => { m.doppelte = {}; m.hab = []; });
+          toast("Album zurückgesetzt");
+        }, text: S.leerenBestaetigen ? "Wirklich alles löschen? Nochmal tippen" : "Album zurücksetzen" })),
   ];
 }
 
@@ -535,7 +550,7 @@ function viewPartner() {
   const rank = partnerRanking();
   const mitTreffer = rank.filter((r) => r.a.length || r.b.length);
   const ohne = rank.filter((r) => !r.a.length && !r.b.length);
-  const meLeer = !S.me.gesucht.length && !Object.keys(S.me.doppelte).length;
+  const meLeer = !S.me.hab.length;
 
   const nr = parseInt(S.suchNr, 10);
   let suchErg = null;
@@ -556,7 +571,7 @@ function viewPartner() {
       h("label", { for: "suchnr" }, "Wer hat eine bestimmte Nummer?",
         h("input", { type: "text", id: "suchnr", inputmode: "numeric", placeholder: "Nummer eingeben, z. B. 42", value: S.suchNr, oninput: (e) => { S.suchNr = e.target.value; render(); } })),
       suchErg),
-    meLeer ? h("p", { class: "leer", text: "Trag zuerst unter „Mein Album“ ein, was du suchst und doppelt hast. Dann siehst du hier, wer zu dir passt." }) : null,
+    meLeer ? h("p", { class: "leer", text: "Tippe zuerst unter „Mein Album“ an, welche Sticker du hast und welche doppelt sind. Dann siehst du hier, wer zu dir passt." }) : null,
     h("h3", { class: "abschnitt-titel", text: `Passende Partner (${mitTreffer.length})` }),
     mitTreffer.length
       ? h("div", { class: "liste" }, mitTreffer.map(partnerKarte))
@@ -717,7 +732,7 @@ function tauschKarte(t) {
   const erledigen = () => {
     changeMe((m) => {
       for (const n of s.gebe) { if (m.doppelte[n] > 1) m.doppelte[n]--; else delete m.doppelte[n]; }
-      m.gesucht = m.gesucht.filter((n) => !s.bekomme.includes(n));
+      m.hab = [...m.hab, ...s.bekomme];
     });
     act({ [s.binVon ? "erledigtVon" : "erledigtAn"]: true }, "Deine Listen sind aktualisiert");
   };

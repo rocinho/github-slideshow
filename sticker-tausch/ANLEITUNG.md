@@ -50,40 +50,43 @@ automatisch eine unsichtbare Kennung. Niemand muss ein Passwort anlegen.
   }
 ```
 
-4. Trag in `config.js` auch die richtige **`anzahlSticker`** ein: die höchste Nummer im Album.
+4. `anzahlSticker` steht schon auf **424**. Nur ändern, falls das Album doch anders nummeriert ist.
 
 > Der `apiKey` ist kein Geheimnis. Er steht bei jeder Firebase-Web-App im Browser.
 > Geschützt werden die Daten durch die Regeln aus Schritt 3.
 
-## 5. Online stellen (kostenlos)
+## 5. Online stellen mit deinem Netlify-Account
 
-**Variante A – Netlify Drop (am einfachsten, ohne Programmierkenntnisse)**
+Netlify hostet die App kostenlos. Für einen Verein reicht der Gratis-Tarif.
 
-1. Öffne <https://app.netlify.com/drop> und leg ein kostenloses Konto an.
-2. Zieh den **ganzen Ordner `sticker-tausch`** in das Fenster.
-3. Du bekommst sofort einen Link wie `https://xyz-123.netlify.app`.
-   Unter *Site configuration → Change site name* kannst du ihn z. B. in
-   `mtv-sticker.netlify.app` umbenennen.
+**Erstes Hochladen**
 
-Für Änderungen (z. B. an `config.js`) ziehst du den Ordner unter *Deploys* einfach erneut hinein.
+1. Bei <https://app.netlify.com> einloggen.
+2. Oben **Add new project → Deploy manually** wählen (oder direkt <https://app.netlify.com/drop> öffnen).
+3. Den **ganzen Ordner `sticker-tausch`** in das Feld ziehen. Den Ordner selbst, nicht die ZIP-Datei
+   und nicht die einzelnen Dateien.
+4. Nach ein paar Sekunden ist die Seite online, mit einem Link wie `https://zauberhafte-katze-123.netlify.app`.
 
-**Variante B – Firebase Hosting** (gleiches Projekt, Link `mtv-sticker.web.app`)
+**Schöneren Link einstellen**
 
-```bash
-npm install -g firebase-tools
-firebase login
-cd sticker-tausch
-firebase init hosting   # Projekt wählen, public directory: .  , Single-Page-App: nein
-firebase deploy
-```
+*Project configuration → General → Change project name* → z. B. `mtv-sticker`.
+Der Link lautet dann `https://mtv-sticker.netlify.app`. Das am besten **vor** dem Teilen in WhatsApp machen.
 
-**Variante C – GitHub Pages**: Den Ordner in ein GitHub-Repository legen,
-unter *Settings → Pages* den Branch auswählen. Der Link lautet dann
-`https://<name>.github.io/<repo>/sticker-tausch/`.
+**Später etwas ändern** (z. B. `config.js`)
+
+Im Projekt auf **Deploys** gehen und den geänderten Ordner erneut in das Feld
+„Drag and drop your project folder here“ ziehen. Der Link bleibt gleich, und die eingetragenen
+Daten bleiben erhalten, weil sie in Firebase liegen und nicht bei Netlify.
+
+> Erst Schritt 1–4 erledigen, dann hochladen. Ohne Firebase-Daten in `config.js` läuft die
+> App online im Demo-Modus, und jeder sieht nur seine eigenen Einträge.
+
+**Alternative ohne Netlify:** Firebase Hosting (Link `mtv-sticker.web.app`) über die Kommandozeile:
+`npm install -g firebase-tools`, `firebase login`, im Ordner `firebase init hosting`, dann `firebase deploy`.
 
 ## 6. Testen und in die Gruppe schicken
 
-1. Öffne den Link auf deinem Handy, leg ein Profil an und trag ein paar Nummern ein.
+1. Öffne den Link auf deinem Handy, leg ein Profil an und tipp ein paar Sticker an.
 2. Öffne den Link auf einem zweiten Handy (oder im privaten Fenster) mit einem anderen Namen.
    Unter **Tauschpartner** sollte das erste Profil auftauchen.
 3. Schick den Link in die WhatsApp-Gruppe. Vorschlag für den Text:
@@ -98,7 +101,7 @@ unter *Settings → Pages* den Branch auswählen. Der Link lautet dann
 
 | Bereich | Was man dort macht |
 |---|---|
-| **Mein Album** | Umschalter „Suche ich“ / „Hab ich doppelt“. Nummern antippen oder schnell eintippen (`4, 17, 30-35`). Bei Doppelten zählt jedes Tippen +1, unten gibt es − und +. |
+| **Mein Album** | Alle 424 Nummern stehen als Kacheln da. Im Modus **„Hab ich“** tippst du jeden Sticker an, den du schon hast (wird grün). Alles, was nicht grün ist, sucht die App automatisch für dich. Im Modus **„Doppelt“** zählt jedes Tippen einen Doppelten mehr (wird rot mit ×-Zahl), unten gibt es − und +. Wer Nummern lieber über die Tastatur eingibt: „Lieber Nummern eintippen?“ (`1-40, 57`). |
 | **Tauschpartner** | Alle anderen Sammler, sortiert nach Treffern. „Tausch passt“ heißt: beide haben etwas für den anderen. Antippen → Nummern auswählen → **Tausch vorschlagen**. Oben: „Wer hat Nr. 42?“ |
 | **Vorschläge** | Eingegangene Vorschläge annehmen oder ablehnen. Nach der Übergabe „Getauscht ✓“ tippen, dann werden die eigenen Listen automatisch angepasst. |
 

@@ -7,7 +7,7 @@ window.TAUSCH_CONFIG = {
   saison: "Saison 2026/27",
 
   // Höchste Sticker-Nummer im Album (letzte Seite im Album nachschauen!)
-  anzahlSticker: 200,
+  anzahlSticker: 424,
 
   // Firebase-Zugangsdaten hier einfügen (siehe ANLEITUNG.md, Schritt 4).
   // Solange hier null steht, läuft die App im Demo-Modus:
