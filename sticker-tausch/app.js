@@ -1,0 +1,793 @@
+// MTV Sticker-Tausch – Tauschbörse für Sammelsticker
+// Daten: Firebase Firestore (gemeinsam) oder Demo-Modus (nur dieses Gerät).
+
+const CFG = Object.assign(
+  { titel: "Sticker-Tausch", verein: "", saison: "", anzahlSticker: 200, firebase: null },
+  window.TAUSCH_CONFIG || {}
+);
+const N = Math.max(1, parseInt(CFG.anzahlSticker, 10) || 200);
+const APP_URL = location.href.split("#")[0];
+
+// ---------------------------------------------------------------- Helfer
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k === "text") el.textContent = v;
+      else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+      else if (k === "value") el.value = v;
+      else el.setAttribute(k, v === true ? "" : v);
+    }
+  }
+  for (const k of kids.flat(Infinity)) {
+    if (k == null || k === false) continue;
+    el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return el;
+}
+const sortNum = (a) => [...a].map(Number).sort((x, y) => x - y);
+function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch { /* egal */ } }
+
+function parseNummern(txt) {
+  const nums = new Set();
+  const alle = [];
+  const falsch = [];
+  const norm = String(txt).replace(/\s*[-–—]\s*/g, "-");
+  for (const teil of norm.split(/[\s,;.]+/)) {
+    if (!teil) continue;
+    const bereich = teil.match(/^(\d+)-(\d+)$/);
+    if (bereich) {
+      let a = +bereich[1], b = +bereich[2];
+      if (a > b) [a, b] = [b, a];
+      if (a < 1 || b > N || b - a > N) { falsch.push(teil); continue; }
+      for (let i = a; i <= b; i++) { nums.add(i); alle.push(i); }
+    } else if (/^\d+$/.test(teil) && +teil >= 1 && +teil <= N) {
+      nums.add(+teil);
+      alle.push(+teil);
+    } else {
+      falsch.push(teil);
+    }
+  }
+  return { nums: sortNum(nums), alle, falsch };
+}
+
+function genCode() {
+  const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const r = new Uint32Array(6);
+  crypto.getRandomValues(r);
+  return [...r].map((x) => abc[x % abc.length]).join("");
+}
+function genId() {
+  return (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/-/g, "").slice(0, 20);
+}
+function zeitText(ms) {
+  if (!ms) return "";
+  const d = (Date.now() - ms) / 1000;
+  if (d < 60) return "gerade eben";
+  if (d < 3600) return `vor ${Math.floor(d / 60)} Min.`;
+  if (d < 86400) return `vor ${Math.floor(d / 3600)} Std.`;
+  const t = Math.floor(d / 86400);
+  return t === 1 ? "gestern" : `vor ${t} Tagen`;
+}
+function waLink(text) { return "https://wa.me/?text=" + encodeURIComponent(text); }
+async function kopieren(text) {
+  try { await navigator.clipboard.writeText(text); toast("Kopiert"); }
+  catch { toast("Kopieren nicht möglich – bitte Text markieren"); }
+}
+function liste(nums, max = 99) {
+  const a = sortNum(nums);
+  return a.length > max ? a.slice(0, max).join(", ") + ` … (+${a.length - max})` : a.join(", ");
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("an");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("an"), 2600);
+}
+
+function normProfil(p) {
+  const doppelte = {};
+  for (const [k, v] of Object.entries(p.doppelte || {})) if (+v > 0 && +k >= 1 && +k <= N) doppelte[+k] = +v;
+  const gesucht = sortNum(new Set((p.gesucht || []).map(Number).filter((n) => n >= 1 && n <= N && !doppelte[n])));
+  return { ...p, name: String(p.name || "Ohne Namen").slice(0, 40), kontakt: String(p.kontakt || "").slice(0, 80), doppelte, gesucht };
+}
+const tsMs = (v) => (v && typeof v.toMillis === "function" ? v.toMillis() : typeof v === "number" ? v : Date.now());
+
+// ---------------------------------------------------------------- Firebase
+async function firebaseApi(conf) {
+  const V = "10.12.2";
+  const base = `https://www.gstatic.com/firebasejs/${V}/`;
+  const [A, U, F] = await Promise.all([
+    import(base + "firebase-app.js"),
+    import(base + "firebase-auth.js"),
+    import(base + "firebase-firestore.js"),
+  ]);
+  const app = A.initializeApp(conf);
+  const auth = U.getAuth(app);
+  const db = F.getFirestore(app);
+  let uid = null;
+  const mapTrade = (d) => { const x = d.data(); return { id: d.id, ...x, erstellt: tsMs(x.erstellt), geaendert: tsMs(x.geaendert) }; };
+  return {
+    demo: false,
+    async start() {
+      const u = await new Promise((res) => { const un = U.onAuthStateChanged(auth, (x) => { un(); res(x); }); });
+      uid = u ? u.uid : (await U.signInAnonymously(auth)).user.uid;
+      return uid;
+    },
+    async findMyProfile() {
+      const q = F.query(F.collection(db, "sammler"), F.where("owners", "array-contains", uid), F.limit(1));
+      const s = await F.getDocs(q);
+      return s.empty ? null : s.docs[0].id;
+    },
+    async createProfile(data) {
+      const ref = await F.addDoc(F.collection(db, "sammler"), { ...data, owners: [uid], erstellt: F.serverTimestamp(), geaendert: F.serverTimestamp() });
+      return ref.id;
+    },
+    saveProfile: (id, patch) => F.updateDoc(F.doc(db, "sammler", id), { ...patch, geaendert: F.serverTimestamp() }),
+    watchProfiles(cb, err) {
+      return F.onSnapshot(F.collection(db, "sammler"), (s) => cb(s.docs.map((d) => ({ id: d.id, ...d.data() }))), err);
+    },
+    watchTrades(pid, cb, err) {
+      const q = F.query(F.collection(db, "tausch"), F.where("teilnehmer", "array-contains", pid));
+      return F.onSnapshot(q, (s) => cb(s.docs.map(mapTrade)), err);
+    },
+    createTrade: (t) => F.addDoc(F.collection(db, "tausch"), { ...t, erstellt: F.serverTimestamp(), geaendert: F.serverTimestamp() }),
+    updateTrade: (id, p) => F.updateDoc(F.doc(db, "tausch", id), { ...p, geaendert: F.serverTimestamp() }),
+    async createKopplung(pid) {
+      const code = genCode();
+      await F.setDoc(F.doc(db, "kopplung", code), { profil: pid, ablauf: F.Timestamp.fromMillis(Date.now() + 15 * 60e3) });
+      return code;
+    },
+    async claimKopplung(code) {
+      const s = await F.getDoc(F.doc(db, "kopplung", code));
+      if (!s.exists()) throw new Error("Diesen Code gibt es nicht. Groß-/Kleinschreibung egal, aber bitte genau abtippen.");
+      if (tsMs(s.data().ablauf) < Date.now()) throw new Error("Der Code ist abgelaufen. Lass dir auf dem anderen Handy einen neuen anzeigen.");
+      const pid = s.data().profil;
+      await F.updateDoc(F.doc(db, "sammler", pid), { owners: F.arrayUnion(uid), kopplung: code });
+      return pid;
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Demo
+function demoApi() {
+  const KEY = "stickertausch-demo-v1";
+  const ich = "demo-ich";
+  let db;
+  try { db = JSON.parse(lsGet(KEY)); } catch { db = null; }
+  if (!db || !db.sammler) db = seed();
+  const pL = new Set(), tL = new Set();
+  const emit = () => {
+    lsSet(KEY, JSON.stringify(db));
+    const ps = Object.values(db.sammler);
+    pL.forEach((f) => f(structuredClone(ps)));
+    tL.forEach(([pid, f]) => f(structuredClone(Object.values(db.tausch).filter((t) => t.teilnehmer.includes(pid)))));
+  };
+  function seed() {
+    let s = 7;
+    const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+    const pick = (k) => { const set = new Set(); while (set.size < k) set.add(1 + Math.floor(rnd() * N)); return [...set]; };
+    const namen = [["Jonas", "E-Jugend"], ["Mila", "Mama von Ida, F-Jugend"], ["Familie Kröger", "Altherren"], ["Ben", "D-Jugend"]];
+    const sammler = {};
+    namen.forEach(([n, k], i) => {
+      const doppelte = {};
+      pick(14 + i * 3).forEach((x) => (doppelte[x] = 1 + Math.floor(rnd() * 3)));
+      const gesucht = pick(20 + i * 4).filter((x) => !doppelte[x]);
+      sammler["bsp" + i] = { id: "bsp" + i, name: n + " (Beispiel)", kontakt: k, doppelte, gesucht, owners: ["bsp" + i], beispiel: true };
+    });
+    return { sammler, tausch: {} };
+  }
+  return {
+    demo: true,
+    async start() { return ich; },
+    async findMyProfile() { return Object.values(db.sammler).find((p) => p.owners.includes(ich))?.id || null; },
+    async createProfile(data) {
+      const id = genId();
+      db.sammler[id] = { id, ...data, owners: [ich] };
+      const j = db.sammler.bsp0;
+      const tid = genId();
+      db.tausch[tid] = {
+        id: tid, von: j.id, an: id, vonName: j.name, anName: data.name,
+        biete: Object.keys(j.doppelte).slice(0, 2).map(Number), wunsch: [3],
+        nachricht: "Beispiel: So sieht ein Tauschvorschlag aus. Bin Dienstag beim Training!",
+        status: "offen", erledigtVon: false, erledigtAn: false, teilnehmer: [j.id, id], erstellt: Date.now() - 3600e3,
+      };
+      emit();
+      return id;
+    },
+    async saveProfile(id, patch) { Object.assign(db.sammler[id], structuredClone(patch)); emit(); },
+    watchProfiles(cb) { const f = cb; pL.add(f); setTimeout(emit, 0); return () => pL.delete(f); },
+    watchTrades(pid, cb) { const e = [pid, cb]; tL.add(e); setTimeout(emit, 0); return () => tL.delete(e); },
+    async createTrade(t) { const id = genId(); db.tausch[id] = { id, ...structuredClone(t), erstellt: Date.now() }; emit(); },
+    async updateTrade(id, p) { Object.assign(db.tausch[id], p, { geaendert: Date.now() }); emit(); },
+    async createKopplung() { return genCode(); },
+    async claimKopplung() { throw new Error("Im Demo-Modus gibt es keine Geräte-Kopplung."); },
+  };
+}
+
+// ---------------------------------------------------------------- Zustand
+const S = {
+  api: null, uid: null, meId: null, me: null,
+  profiles: new Map(), trades: [], bereit: false, fehler: null,
+  tab: "album", modus: "suche", sel: null, quick: "", quickFehler: "",
+  partner: null, entwurf: { biete: new Set(), wunsch: new Set(), msg: "" }, gesendet: null,
+  suchNr: "", zeigeWeitere: false, kopplungCode: null, leerenBestaetigen: false,
+  ob: { name: "", kontakt: "", code: "", fehler: "", laeuft: false },
+  dirty: false, ver: 0,
+};
+let unsubTrades = null;
+
+// ---------------------------------------------------------------- Speichern
+let saveTimer;
+function changeMe(mut) {
+  mut(S.me);
+  S.me = normProfil(S.me);
+  S.dirty = true;
+  S.ver++;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flush, 600);
+  render();
+}
+async function flush() {
+  const v = S.ver;
+  const m = S.me;
+  try {
+    await S.api.saveProfile(m.id, { name: m.name, kontakt: m.kontakt, doppelte: m.doppelte, gesucht: m.gesucht });
+    if (v === S.ver) S.dirty = false;
+  } catch (e) {
+    console.error(e);
+    toast("Speichern hat nicht geklappt. Internet prüfen.");
+  }
+}
+window.addEventListener("pagehide", () => { if (S.dirty) flush(); });
+
+// ---------------------------------------------------------------- Matching
+function fuerMich(p) { // Nummern, die p doppelt hat und ich suche
+  if (!S.me) return [];
+  const g = new Set(S.me.gesucht);
+  return sortNum(Object.keys(p.doppelte).filter((n) => g.has(+n)));
+}
+function vonMir(p) { // Nummern, die p sucht und ich doppelt habe
+  if (!S.me) return [];
+  return p.gesucht.filter((n) => S.me.doppelte[n] > 0);
+}
+function andere() {
+  return [...S.profiles.values()].filter((p) => p.id !== S.meId);
+}
+function partnerRanking() {
+  return andere()
+    .map((p) => { const a = fuerMich(p), b = vonMir(p); return { p, a, b, score: Math.min(a.length, b.length) * 100 + a.length * 2 + b.length }; })
+    .sort((x, y) => y.score - x.score || x.p.name.localeCompare(y.p.name, "de"));
+}
+function nameVon(id, fallback) { return S.profiles.get(id)?.name || fallback || "Jemand"; }
+
+function sicht(t) { // Tausch aus meiner Sicht
+  const binVon = t.von === S.meId;
+  const anderer = binVon ? t.an : t.von;
+  return {
+    binVon, anderer,
+    name: nameVon(anderer, binVon ? t.anName : t.vonName),
+    kontakt: S.profiles.get(anderer)?.kontakt || "",
+    bekomme: sortNum(binVon ? t.wunsch : t.biete),
+    gebe: sortNum(binVon ? t.biete : t.wunsch),
+    meinErledigt: binVon ? t.erledigtVon : t.erledigtAn,
+  };
+}
+function offeneAufgaben() {
+  return S.trades.filter((t) => (t.status === "offen" && t.an === S.meId) || (t.status === "angenommen" && !sicht(t).meinErledigt)).length;
+}
+
+// ---------------------------------------------------------------- Rendering
+const ICONS = {
+  album: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="7" height="8" rx="1.5"/><rect x="14" y="3" width="7" height="8" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+  partner: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="8" r="3.2"/><circle cx="17" cy="9" r="2.6"/><path d="M2.5 20c.6-3.4 2.8-5.2 5.5-5.2s4.9 1.8 5.5 5.2M14.5 15.2c.8-.4 1.6-.6 2.5-.6 2.3 0 4 1.5 4.5 4.4"/></svg>',
+  tausch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-3.5-3.5M20 16H6l3.5 3.5"/></svg>',
+};
+
+function render() {
+  const aktiv = document.activeElement;
+  const fid = aktiv && aktiv.id;
+  let s0 = null, s1 = null;
+  try { s0 = aktiv.selectionStart; s1 = aktiv.selectionEnd; } catch { /* kein Textfeld */ }
+
+  const app = document.getElementById("app");
+  app.replaceChildren(...viewInhalt().filter(Boolean));
+  renderTabs();
+  renderStepper();
+  renderSheet();
+
+  if (fid) {
+    const el = document.getElementById(fid);
+    if (el && el !== document.activeElement) {
+      el.focus({ preventScroll: true });
+      try { if (s0 != null) el.setSelectionRange(s0, s1); } catch { /* egal */ }
+    }
+  }
+}
+
+function viewInhalt() {
+  if (S.fehler) return [fehlerKarte()];
+  if (!S.bereit) return [h("p", { class: "laden", text: "Lade Tauschbörse …" })];
+  if (!S.me) return onboarding();
+  if (S.tab === "partner") return viewPartner();
+  if (S.tab === "tausch") return viewTausch();
+  return viewAlbum();
+}
+
+function fehlerKarte() {
+  return h("section", { class: "karte" },
+    h("h2", { text: "Keine Verbindung zur Tauschbörse" }),
+    h("p", { class: "lead", text: "Die Datenbank hat nicht geantwortet. Prüfe dein Internet und lade die Seite neu." }),
+    h("p", { class: "klein", text: "Technische Info: " + S.fehler }),
+    h("button", { class: "btn", onclick: () => location.reload(), text: "Neu laden" }));
+}
+
+function renderTabs() {
+  const nav = document.getElementById("tabs");
+  nav.hidden = !S.me;
+  if (!S.me) return;
+  const auf = offeneAufgaben();
+  const perfekt = partnerRanking().filter((r) => r.a.length && r.b.length).length;
+  const tab = (id, label, zahl) => {
+    const b = h("button", { "aria-current": S.tab === id ? "page" : null, onclick: () => { S.tab = id; S.sel = null; render(); window.scrollTo(0, 0); } });
+    b.innerHTML = ICONS[id];
+    b.append(h("span", { text: label }));
+    if (zahl) b.append(h("span", { class: "zahl", text: zahl }));
+    return b;
+  };
+  nav.replaceChildren(h("div", { class: "tabs-innen" },
+    tab("album", "Mein Album"),
+    tab("partner", "Tauschpartner", perfekt),
+    tab("tausch", "Vorschläge", auf)));
+}
+
+// ---------- Onboarding
+function onboarding() {
+  const ob = S.ob;
+  const anlegen = async (e) => {
+    e.preventDefault();
+    const name = ob.name.trim();
+    if (!name) { ob.fehler = "Bitte gib einen Namen ein, damit die anderen wissen, mit wem sie tauschen."; render(); return; }
+    ob.laeuft = true; render();
+    try {
+      const id = await S.api.createProfile({ name: name.slice(0, 40), kontakt: ob.kontakt.trim().slice(0, 80), doppelte: {}, gesucht: [] });
+      mitProfilVerbinden(id);
+      toast("Profil angelegt");
+    } catch (err) { ob.fehler = "Anlegen hat nicht geklappt: " + err.message; ob.laeuft = false; render(); }
+  };
+  const verbinden = async (e) => {
+    e.preventDefault();
+    const code = ob.code.trim().toUpperCase().replace(/\s/g, "");
+    if (code.length !== 6) { ob.fehler = "Der Code hat 6 Zeichen."; render(); return; }
+    ob.laeuft = true; render();
+    try { mitProfilVerbinden(await S.api.claimKopplung(code)); toast("Profil übernommen"); }
+    catch (err) { ob.fehler = err.message; ob.laeuft = false; render(); }
+  };
+  return [
+    h("section", { class: "karte" },
+      h("h2", { text: "Doppelte weg, Lücken zu" }),
+      h("p", { class: "lead", text: `Hier tauscht der ${CFG.verein || "Verein"} seine Sammelsticker. Leg dein Profil an – das dauert 10 Sekunden.` }),
+      h("ol", { class: "schritte" },
+        h("li", {}, h("b", { text: "Eintragen: " }), "welche Nummern du suchst und welche du doppelt hast."),
+        h("li", {}, h("b", { text: "Partner finden: " }), "die App zeigt, wer deine Nummern hat und deine Doppelten braucht."),
+        h("li", {}, h("b", { text: "Vorschlag schicken, " }), "annehmen lassen und beim Training tauschen.")),
+      h("form", { class: "karte", style: "box-shadow:none", onsubmit: anlegen },
+        h("label", { for: "ob-name" }, "Dein Name",
+          h("input", { type: "text", id: "ob-name", autocomplete: "given-name", maxlength: "40", placeholder: "z. B. Paul S.", value: ob.name, oninput: (e) => (ob.name = e.target.value) })),
+        h("label", { for: "ob-kontakt" }, "Wie erreicht man dich? (freiwillig)",
+          h("input", { type: "text", id: "ob-kontakt", maxlength: "80", placeholder: "z. B. E-Jugend, Papa von Paul, WhatsApp-Gruppe", value: ob.kontakt, oninput: (e) => (ob.kontakt = e.target.value) })),
+        h("p", { class: "klein", text: "Name und Kontakt sehen alle, die den Link haben. Bitte keine Adresse eintragen." }),
+        h("button", { class: "btn voll", type: "submit", disabled: ob.laeuft, text: ob.laeuft ? "Einen Moment …" : "Profil anlegen" }))),
+    S.api.demo ? null : h("section", { class: "karte" },
+      h("h3", { class: "abschnitt-titel", text: "Schon ein Profil auf einem anderen Handy?" }),
+      h("p", { class: "klein", text: "Öffne dort „Mein Album“ → „Auf anderem Gerät nutzen“ und tippe den Code hier ein." }),
+      h("form", { class: "zeile", onsubmit: verbinden },
+        h("input", { type: "text", id: "ob-code", class: "wachsen", maxlength: "8", autocapitalize: "characters", placeholder: "6-stelliger Code", value: ob.code, oninput: (e) => (ob.code = e.target.value) }),
+        h("button", { class: "btn zweit", type: "submit", disabled: ob.laeuft, text: "Verbinden" }))),
+    ob.fehler ? h("p", { class: "fehler", text: ob.fehler }) : null,
+  ];
+}
+
+function mitProfilVerbinden(id) {
+  S.meId = id;
+  lsSet("stickertausch-profil", id);
+  const p = S.profiles.get(id);
+  S.me = p ? normProfil(p) : S.me;
+  if (unsubTrades) unsubTrades();
+  unsubTrades = S.api.watchTrades(id, (ts) => { S.trades = ts; render(); }, (e) => console.error(e));
+  render();
+}
+
+// ---------- Album
+function viewAlbum() {
+  const me = S.me;
+  const anzDoppelt = Object.values(me.doppelte).reduce((a, b) => a + b, 0);
+  const passend = partnerRanking().filter((r) => r.a.length || r.b.length).length;
+  const suche = S.modus === "suche";
+
+  const quickAdd = (e) => {
+    e.preventDefault();
+    const { nums, alle, falsch } = parseNummern(S.quick);
+    if (!nums.length) { S.quickFehler = falsch.length ? `„${falsch.join(", ")}“ verstehe ich nicht. Nummern von 1 bis ${N}.` : "Bitte Nummern eintippen."; render(); return; }
+    S.quickFehler = falsch.length ? `Übersprungen: ${falsch.join(", ")}` : "";
+    S.quick = "";
+    changeMe((m) => {
+      for (const n of suche ? nums : alle) {
+        if (suche) { if (!m.doppelte[n]) m.gesucht.push(n); }
+        else { m.doppelte[n] = (m.doppelte[n] || 0) + 1; m.gesucht = m.gesucht.filter((x) => x !== n); }
+      }
+    });
+    const k = suche ? nums.length : alle.length;
+    toast(suche ? `${k} ${k === 1 ? "Nummer" : "Nummern"} als gesucht eingetragen` : `${k} ${k === 1 ? "Doppelter" : "Doppelte"} eingetragen`);
+  };
+
+  const tippen = (n) => {
+    if (suche) {
+      changeMe((m) => {
+        if (m.gesucht.includes(n)) m.gesucht = m.gesucht.filter((x) => x !== n);
+        else { m.gesucht.push(n); delete m.doppelte[n]; }
+      });
+    } else {
+      S.sel = n;
+      changeMe((m) => { m.doppelte[n] = (m.doppelte[n] || 0) + 1; m.gesucht = m.gesucht.filter((x) => x !== n); });
+    }
+  };
+
+  const raster = h("div", { class: "raster", role: "group", "aria-label": "Sticker-Nummern" });
+  for (let n = 1; n <= N; n++) {
+    const d = me.doppelte[n] || 0;
+    const g = me.gesucht.includes(n);
+    const cls = ["tile", d ? "doppelt" : "", g ? "gesucht" : "", !suche && S.sel === n ? "sel" : ""].join(" ");
+    const lab = `Nummer ${n}` + (d ? `, ${d} doppelt` : g ? ", gesucht" : "");
+    raster.append(h("button", { class: cls, "aria-label": lab, onclick: () => tippen(n) }, String(n), d > 1 ? h("span", { class: "badge", text: "×" + d }) : null));
+  }
+
+  const teilenText = [
+    `${CFG.titel} – meine Liste (${me.name})`,
+    me.gesucht.length ? `Ich suche: ${liste(me.gesucht)}` : null,
+    Object.keys(me.doppelte).length ? `Doppelt: ${sortNum(Object.keys(me.doppelte)).map((n) => (me.doppelte[n] > 1 ? `${n} (${me.doppelte[n]}×)` : n)).join(", ")}` : null,
+    `Tauschen: ${APP_URL}`,
+  ].filter(Boolean).join("\n");
+
+  return [
+    h("div", { class: "stats" },
+      h("div", { class: "stat rot" }, h("b", { text: me.gesucht.length }), h("span", { text: "suche ich" })),
+      h("div", { class: "stat" }, h("b", { text: anzDoppelt }), h("span", { text: "Doppelte" })),
+      h("div", { class: "stat gold" }, h("b", { text: passend }), h("span", { text: "passende Partner" }))),
+
+    h("section", { class: "karte" },
+      h("div", { class: "segment", role: "group", "aria-label": "Was trägst du ein?" },
+        h("button", { "aria-pressed": String(suche), onclick: () => { S.modus = "suche"; S.sel = null; render(); } }, "Suche ich"),
+        h("button", { "aria-pressed": String(!suche), onclick: () => { S.modus = "doppelt"; render(); } }, "Hab ich doppelt")),
+      h("p", { class: "klein", text: suche
+        ? "Tippe alle Nummern an, die dir noch fehlen. Nochmal tippen nimmt sie wieder raus."
+        : "Jedes Antippen zählt +1. Mit dem Minus unten korrigierst du." }),
+      h("form", { class: "zeile", onsubmit: quickAdd },
+        h("input", { type: "text", id: "quick", class: "wachsen", inputmode: "text", autocomplete: "off",
+          placeholder: suche ? "Schnell eintippen: 4, 17, 30-35" : "Doppelte eintippen: 8, 8, 21", value: S.quick,
+          oninput: (e) => (S.quick = e.target.value), "aria-label": "Nummern eintippen" }),
+        h("button", { class: "btn", type: "submit", text: "Eintragen" })),
+      S.quickFehler ? h("p", { class: "fehler", text: S.quickFehler }) : null,
+      h("div", { class: "legende" },
+        h("span", {}, h("i", { class: "g" }), "suche ich"),
+        h("span", {}, h("i", { class: "d" }), "doppelt (×2 = zweimal übrig)"),
+        h("span", {}, h("i"), "hab ich / egal")),
+      raster),
+
+    h("section", { class: "karte" },
+      h("h3", { class: "abschnitt-titel", text: "Dein Profil" }),
+      h("label", { for: "p-name" }, "Name",
+        h("input", { type: "text", id: "p-name", maxlength: "40", value: me.name, onchange: (e) => { const v = e.target.value.trim(); if (v) changeMe((m) => (m.name = v)); } })),
+      h("label", { for: "p-kontakt" }, "Wie erreicht man dich?",
+        h("input", { type: "text", id: "p-kontakt", maxlength: "80", value: me.kontakt, placeholder: "z. B. E-Jugend, Papa von Paul", onchange: (e) => changeMe((m) => (m.kontakt = e.target.value.trim())) })),
+      h("div", { class: "aktionen" },
+        h("a", { class: "btn zweit", href: waLink(teilenText), target: "_blank", rel: "noopener", text: "Liste in WhatsApp teilen" }),
+        h("button", { class: "btn leise", onclick: () => kopieren(teilenText), text: "Liste kopieren" })),
+      S.api.demo ? null : kopplungBereich(),
+      h("hr", { class: "trenner" }),
+      h("button", {
+        class: "btn leise klein-btn", onclick: () => {
+          if (!S.leerenBestaetigen) { S.leerenBestaetigen = true; render(); setTimeout(() => { S.leerenBestaetigen = false; render(); }, 4000); return; }
+          S.leerenBestaetigen = false;
+          changeMe((m) => { m.doppelte = {}; m.gesucht = []; });
+          toast("Listen geleert");
+        }, text: S.leerenBestaetigen ? "Wirklich alles löschen? Nochmal tippen" : "Beide Listen leeren" })),
+  ];
+}
+
+function kopplungBereich() {
+  if (S.kopplungCode) {
+    return h("div", { class: "karte", style: "box-shadow:none;background:var(--gold-hell)" },
+      h("p", { text: "Tippe diesen Code auf dem anderen Handy ein (gilt 15 Minuten):" }),
+      h("p", { style: "font:800 2.2rem var(--f-display);letter-spacing:.15em", text: S.kopplungCode }));
+  }
+  return h("button", {
+    class: "btn leise", onclick: async () => {
+      try { S.kopplungCode = await S.api.createKopplung(S.meId); render(); setTimeout(() => { S.kopplungCode = null; render(); }, 15 * 60e3); }
+      catch (e) { toast("Code konnte nicht erstellt werden"); console.error(e); }
+    }, text: "Auf anderem Gerät nutzen" });
+}
+
+function renderStepper() {
+  const el = document.getElementById("stepper");
+  const n = S.sel;
+  const zeigen = S.me && S.tab === "album" && S.modus === "doppelt" && n && !S.partner;
+  el.hidden = !zeigen;
+  if (!zeigen) return;
+  const d = S.me.doppelte[n] || 0;
+  el.replaceChildren(h("div", { class: "innen" },
+    h("span", { class: "nr", text: "#" + n }),
+    h("span", { class: "text", text: "doppelt" }),
+    h("button", { "aria-label": "eins weniger", onclick: () => changeMe((m) => { if (m.doppelte[n] > 1) m.doppelte[n]--; else delete m.doppelte[n]; }) }, "−"),
+    h("span", { class: "anzahl", text: d }),
+    h("button", { "aria-label": "eins mehr", onclick: () => changeMe((m) => (m.doppelte[n] = (m.doppelte[n] || 0) + 1)) }, "+"),
+    h("button", { class: "zu", onclick: () => { S.sel = null; render(); } }, "Fertig")));
+}
+
+// ---------- Tauschpartner
+function viewPartner() {
+  const rank = partnerRanking();
+  const mitTreffer = rank.filter((r) => r.a.length || r.b.length);
+  const ohne = rank.filter((r) => !r.a.length && !r.b.length);
+  const meLeer = !S.me.gesucht.length && !Object.keys(S.me.doppelte).length;
+
+  const nr = parseInt(S.suchNr, 10);
+  let suchErg = null;
+  if (S.suchNr.trim()) {
+    if (!(nr >= 1 && nr <= N)) suchErg = h("p", { class: "fehler", text: `Bitte eine Nummer von 1 bis ${N}.` });
+    else {
+      const hat = andere().filter((p) => p.doppelte[nr] > 0);
+      const sucht = andere().filter((p) => p.gesucht.includes(nr));
+      suchErg = h("div", { class: "liste" },
+        h("p", { class: "klein" }, h("b", { text: `#${nr} doppelt: ` }), hat.length ? "" : "noch niemand"),
+        hat.length ? h("div", { class: "chips" }, hat.map((p) => h("button", { class: "chip gold", style: "border:0", onclick: () => oeffnePartner(p.id), text: p.name }))) : null,
+        h("p", { class: "klein", text: `#${nr} suchen: ${sucht.length ? sucht.map((p) => p.name).join(", ") : "niemand"}` }));
+    }
+  }
+
+  return [
+    h("section", { class: "karte" },
+      h("label", { for: "suchnr" }, "Wer hat eine bestimmte Nummer?",
+        h("input", { type: "text", id: "suchnr", inputmode: "numeric", placeholder: "Nummer eingeben, z. B. 42", value: S.suchNr, oninput: (e) => { S.suchNr = e.target.value; render(); } })),
+      suchErg),
+    meLeer ? h("p", { class: "leer", text: "Trag zuerst unter „Mein Album“ ein, was du suchst und doppelt hast. Dann siehst du hier, wer zu dir passt." }) : null,
+    h("h3", { class: "abschnitt-titel", text: `Passende Partner (${mitTreffer.length})` }),
+    mitTreffer.length
+      ? h("div", { class: "liste" }, mitTreffer.map(partnerKarte))
+      : h("p", { class: "leer", text: andere().length ? "Gerade passt niemand. Schau später nochmal rein – jeden Tag kommen neue Sammler dazu." : "Noch niemand sonst eingetragen. Teil den Link in der WhatsApp-Gruppe!" }),
+    ohne.length ? h("details", { class: "archiv", open: S.zeigeWeitere || null, ontoggle: (e) => (S.zeigeWeitere = e.target.open) },
+      h("summary", { text: `Weitere Sammler ohne Treffer (${ohne.length})` }),
+      h("div", { class: "liste", style: "margin-top:10px" }, ohne.map(partnerKarte))) : null,
+    h("section", { class: "karte" },
+      h("p", { class: "klein", text: "Mehr Leute = mehr Treffer. Schick den Link in die Mannschafts- oder Elterngruppe:" }),
+      h("a", { class: "btn zweit", href: waLink(`Tauscht mit: ${CFG.titel} – Doppelte eintragen, fehlende finden: ${APP_URL}`), target: "_blank", rel: "noopener", text: "Link in WhatsApp teilen" })),
+  ];
+}
+
+function partnerKarte({ p, a, b }) {
+  const perfekt = a.length && b.length;
+  return h("button", { class: "partner", onclick: () => oeffnePartner(p.id) },
+    h("div", { class: "partner-kopf" },
+      h("span", { class: "partner-name", text: p.name }),
+      perfekt ? h("span", { class: "pill perfekt", text: "Tausch passt" }) : a.length ? h("span", { class: "pill offen", text: "hat was für dich" }) : b.length ? h("span", { class: "pill", text: "braucht was von dir" }) : null),
+    p.kontakt ? h("span", { class: "klein", text: p.kontakt }) : null,
+    a.length ? h("div", { class: "match-zeile" }, h("span", { text: `hat für dich (${a.length})` }), h("div", { class: "chips" }, a.slice(0, 18).map((n) => h("span", { class: "chip gold", text: n })), a.length > 18 ? h("span", { class: "chip grau", text: `+${a.length - 18}` }) : null)) : null,
+    b.length ? h("div", { class: "match-zeile" }, h("span", { text: `sucht von dir (${b.length})` }), h("div", { class: "chips" }, b.slice(0, 18).map((n) => h("span", { class: "chip", text: n })), b.length > 18 ? h("span", { class: "chip grau", text: `+${b.length - 18}` }) : null)) : null,
+    !a.length && !b.length ? h("span", { class: "klein", text: `${Object.keys(p.doppelte).length} doppelt · sucht ${p.gesucht.length}` }) : null);
+}
+
+function oeffnePartner(id) {
+  if (S.partner !== id) S.entwurf = { biete: new Set(), wunsch: new Set(), msg: "" };
+  S.partner = id;
+  S.gesendet = null;
+  render();
+}
+
+function renderSheet() {
+  const el = document.getElementById("sheet");
+  const p = S.partner && S.profiles.get(S.partner);
+  el.hidden = !p;
+  document.body.classList.toggle("noscroll", !!p);
+  if (!p) { el.replaceChildren(); return; }
+  const altPanel = el.querySelector(".panel");
+  const scroll = altPanel ? altPanel.scrollTop : 0;
+  const zu = () => { S.partner = null; render(); };
+  const E = S.entwurf;
+  const a = fuerMich(p), b = vonMir(p);
+
+  const grid = (nums, art) => {
+    if (!nums.length) return h("p", { class: "klein", text: art === "wunsch" ? "Hat (noch) keine Doppelten eingetragen." : "Sucht (noch) nichts." });
+    const r = h("div", { class: "raster" });
+    for (const n of nums) {
+      const set = art === "wunsch" ? E.wunsch : E.biete;
+      const treffer = art === "wunsch" ? S.me.gesucht.includes(n) : S.me.doppelte[n] > 0;
+      const cls = ["tile", set.has(n) ? "gewaehlt" : treffer ? "treffer" : ""].join(" ");
+      const anz = art === "wunsch" ? p.doppelte[n] : 0;
+      r.append(h("button", {
+        class: cls, "aria-pressed": String(set.has(n)), "aria-label": `Nummer ${n}` + (treffer ? ", passt" : ""),
+        onclick: () => { set.has(n) ? set.delete(n) : set.add(n); render(); },
+      }, String(n), anz > 1 && !set.has(n) ? h("span", { class: "badge", text: "×" + anz }) : null));
+    }
+    return r;
+  };
+
+  const senden = async () => {
+    if (!E.biete.size && !E.wunsch.size) return;
+    const t = {
+      von: S.meId, an: p.id, vonName: S.me.name, anName: p.name,
+      biete: sortNum(E.biete), wunsch: sortNum(E.wunsch), nachricht: E.msg.trim().slice(0, 300),
+      status: "offen", erledigtVon: false, erledigtAn: false, teilnehmer: [S.meId, p.id],
+    };
+    try {
+      await S.api.createTrade(t);
+      S.gesendet = t;
+      S.entwurf = { biete: new Set(), wunsch: new Set(), msg: "" };
+      toast("Vorschlag gesendet");
+      render();
+    } catch (e) { console.error(e); toast("Senden hat nicht geklappt. Internet prüfen."); }
+  };
+
+  let unten;
+  if (S.gesendet) {
+    const g = S.gesendet;
+    const txt = `Hi ${p.name}, ich hab dir in der ${CFG.titel}-App einen Tausch vorgeschlagen` +
+      (g.biete.length ? ` – ich biete dir ${g.biete.join(", ")}` : "") +
+      (g.wunsch.length ? ` und hätte gern ${g.wunsch.join(", ")}` : "") + `. Schau mal rein: ${APP_URL}`;
+    unten = h("div", { class: "entwurf" },
+      h("p", {}, h("b", { text: "Gesendet! " }), `${p.name} sieht den Vorschlag beim nächsten Öffnen der App. Sag am besten kurz Bescheid:`),
+      h("div", { class: "aktionen" },
+        h("a", { class: "btn gruen", href: waLink(txt), target: "_blank", rel: "noopener", text: "Per WhatsApp Bescheid sagen" }),
+        h("button", { class: "btn leise", onclick: zu, text: "Fertig" })));
+  } else {
+    const leer = !E.biete.size && !E.wunsch.size;
+    unten = h("div", { class: "entwurf" },
+      leer
+        ? h("p", { class: "klein", text: "Tippe oben Nummern an: was du haben willst und was du ihm/ihr geben kannst." })
+        : h("div", { style: "display:grid;gap:6px" },
+            E.wunsch.size ? h("div", { class: "match-zeile" }, h("span", { text: "Du bekommst" }), h("div", { class: "chips" }, sortNum(E.wunsch).map((n) => h("span", { class: "chip gold", text: n })))) : null,
+            E.biete.size ? h("div", { class: "match-zeile" }, h("span", { text: "Du gibst" }), h("div", { class: "chips" }, sortNum(E.biete).map((n) => h("span", { class: "chip", text: n })))) : null),
+      leer ? null : h("textarea", { id: "msg", maxlength: "300", rows: "2", placeholder: "Nachricht (freiwillig), z. B. „Bin Dienstag beim Training“", oninput: (e) => (E.msg = e.target.value) }, E.msg),
+      h("button", { class: "btn voll", disabled: leer, onclick: senden, text: leer ? "Nummern auswählen" : `Tausch vorschlagen (${E.wunsch.size} gegen ${E.biete.size})` }));
+  }
+
+  const panel = h("div", { class: "panel", role: "dialog", "aria-modal": "true", "aria-label": `Tauschen mit ${p.name}` },
+    h("div", { class: "panel-kopf" },
+      h("div", {}, h("h2", { text: p.name }), p.kontakt ? h("p", { class: "klein", text: p.kontakt }) : null),
+      h("button", { class: "schliessen", "aria-label": "Schließen", onclick: zu, text: "✕" })),
+    (a.length || b.length) && !S.gesendet ? h("button", {
+      class: "btn zweit", onclick: () => { a.forEach((n) => E.wunsch.add(n)); b.forEach((n) => E.biete.add(n)); render(); },
+      text: `Alle Treffer auswählen (${a.length} für dich, ${b.length} von dir)` }) : null,
+    h("section", { class: "karte" },
+      h("h3", { class: "abschnitt-titel", text: `${p.name} hat doppelt – tippe, was du willst` }),
+      grid(sortNum(Object.keys(p.doppelte)), "wunsch")),
+    h("section", { class: "karte" },
+      h("h3", { class: "abschnitt-titel", text: `${p.name} sucht – tippe, was du geben kannst` }),
+      grid(p.gesucht, "biete")),
+    h("div", { class: "legende" },
+      h("span", {}, h("i", { class: "t" }), "passt zu deiner Liste"),
+      h("span", {}, h("i", { class: "w" }), "ausgewählt")),
+    unten);
+  el.replaceChildren(h("div", { class: "hinter", onclick: zu }), panel);
+  panel.scrollTop = scroll;
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.partner) { S.partner = null; render(); } });
+
+// ---------- Vorschläge
+function viewTausch() {
+  const ts = [...S.trades].sort((x, y) => (y.geaendert || y.erstellt) - (x.geaendert || x.erstellt));
+  const eingang = ts.filter((t) => t.status === "offen" && t.an === S.meId);
+  const ausgang = ts.filter((t) => t.status === "offen" && t.von === S.meId);
+  const vereinbart = ts.filter((t) => t.status === "angenommen" && !sicht(t).meinErledigt);
+  const archiv = ts.filter((t) => !eingang.includes(t) && !ausgang.includes(t) && !vereinbart.includes(t));
+  const block = (titel, arr, leerText) => [
+    h("h3", { class: "abschnitt-titel", text: `${titel} (${arr.length})` }),
+    arr.length ? h("div", { class: "liste" }, arr.map(tauschKarte)) : h("p", { class: "leer", text: leerText }),
+  ];
+  return [
+    ...block("Für dich – bitte antworten", eingang, "Keine neuen Vorschläge. Sobald dir jemand etwas anbietet, steht es hier."),
+    ...block("Vereinbart – jetzt tauschen", vereinbart, "Noch nichts vereinbart."),
+    ...block("Von dir gesendet – warten auf Antwort", ausgang, "Du hast gerade nichts offen. Unter „Tauschpartner“ findest du Leute, die passen."),
+    archiv.length ? h("details", { class: "archiv" },
+      h("summary", { text: `Erledigt & abgelehnt (${archiv.length})` }),
+      h("div", { class: "liste", style: "margin-top:10px" }, archiv.map(tauschKarte))) : null,
+  ];
+}
+
+function tauschKarte(t) {
+  const s = sicht(t);
+  const act = async (patch, msg) => { try { await S.api.updateTrade(t.id, patch); toast(msg); } catch (e) { console.error(e); toast("Hat nicht geklappt. Internet prüfen."); } };
+  const statusPill = {
+    offen: h("span", { class: "pill offen", text: s.binVon ? "wartet" : "neu" }),
+    angenommen: h("span", { class: "pill ok", text: s.meinErledigt ? "erledigt" : "angenommen" }),
+    abgelehnt: h("span", { class: "pill nein", text: "abgelehnt" }),
+    zurueckgezogen: h("span", { class: "pill nein", text: "zurückgezogen" }),
+  }[t.status];
+
+  const chipsFuer = (nums, gebe) => h("div", { class: "chips" }, nums.map((n) => {
+    const fehlt = gebe && t.status !== "angenommen" && !(S.me.doppelte[n] > 0);
+    return h("span", { class: "chip " + (gebe ? "" : "gold") + (fehlt ? " weg" : ""), title: fehlt ? "Hast du nicht mehr doppelt" : null, text: n });
+  }));
+
+  const erledigen = () => {
+    changeMe((m) => {
+      for (const n of s.gebe) { if (m.doppelte[n] > 1) m.doppelte[n]--; else delete m.doppelte[n]; }
+      m.gesucht = m.gesucht.filter((n) => !s.bekomme.includes(n));
+    });
+    act({ [s.binVon ? "erledigtVon" : "erledigtAn"]: true }, "Deine Listen sind aktualisiert");
+  };
+
+  let aktionen = null;
+  if (t.status === "offen" && !s.binVon) {
+    aktionen = h("div", { class: "aktionen" },
+      h("button", { class: "btn gruen", onclick: () => act({ status: "angenommen" }, "Angenommen – jetzt Übergabe ausmachen"), text: "Annehmen" }),
+      h("button", { class: "btn leise", onclick: () => act({ status: "abgelehnt" }, "Abgelehnt"), text: "Ablehnen" }));
+  } else if (t.status === "offen" && s.binVon) {
+    aktionen = h("div", { class: "aktionen" },
+      h("button", { class: "btn leise klein-btn", onclick: () => act({ status: "zurueckgezogen" }, "Zurückgezogen"), text: "Zurückziehen" }));
+  } else if (t.status === "angenommen" && !s.meinErledigt) {
+    const txt = `Hi ${s.name}, unser Sticker-Tausch ist abgemacht: ich gebe dir ${s.gebe.join(", ") || "–"}, du gibst mir ${s.bekomme.join(", ") || "–"}. Wann passt es dir?`;
+    aktionen = h("div", { style: "display:grid;gap:8px" },
+      h("p", { class: "klein", text: "Macht aus, wann ihr tauscht – z. B. beim Training. Danach hier abhaken, dann werden deine Listen automatisch angepasst." }),
+      h("div", { class: "aktionen" },
+        h("a", { class: "btn zweit", href: waLink(txt), target: "_blank", rel: "noopener", text: "Per WhatsApp verabreden" }),
+        h("button", { class: "btn gruen", onclick: erledigen, text: "Getauscht ✓" })));
+  }
+
+  return h("article", { class: "karte tausch" },
+    h("div", { class: "partner-kopf" },
+      h("span", { class: "partner-name", text: (s.binVon ? "An " : "Von ") + s.name }),
+      statusPill),
+    h("span", { class: "klein", text: [s.kontakt, zeitText(t.erstellt)].filter(Boolean).join(" · ") }),
+    s.bekomme.length ? h("div", { class: "match-zeile" }, h("span", { text: "Du bekommst" }), chipsFuer(s.bekomme, false)) : null,
+    s.gebe.length ? h("div", { class: "match-zeile" }, h("span", { text: "Du gibst" }), chipsFuer(s.gebe, true)) : null,
+    t.nachricht ? h("p", { class: "nachricht", text: t.nachricht }) : null,
+    aktionen);
+}
+
+// ---------------------------------------------------------------- Start
+async function start() {
+  document.title = CFG.titel;
+  document.getElementById("titel").textContent = CFG.titel;
+  document.getElementById("untertitel").textContent = [CFG.verein, CFG.saison].filter(Boolean).join(" · ");
+
+  try {
+    S.api = CFG.firebase ? await firebaseApi(CFG.firebase) : demoApi();
+  } catch (e) {
+    console.error(e); S.fehler = "Firebase konnte nicht geladen werden (" + e.message + ")"; render(); return;
+  }
+  if (S.api.demo) {
+    const hw = document.getElementById("demo-hinweis");
+    hw.hidden = false;
+    hw.replaceChildren(h("div", {}, h("b", { text: "Demo-Modus: " }),
+      "Alles bleibt nur auf diesem Gerät, die anderen Sammler sind Beispiele. Für den echten Tausch Firebase in config.js eintragen (siehe ANLEITUNG.md)."));
+  }
+
+  try {
+    S.uid = await S.api.start();
+  } catch (e) {
+    console.error(e); S.fehler = "Anmeldung fehlgeschlagen (" + (e.code || e.message) + "). Ist „Anonym“ in Firebase Authentication aktiviert?"; render(); return;
+  }
+
+  let ersterSnapshot = true;
+  S.api.watchProfiles(async (liste) => {
+    S.profiles = new Map(liste.map((p) => [p.id, normProfil(p)]));
+    if (ersterSnapshot) {
+      ersterSnapshot = false;
+      let id = lsGet("stickertausch-profil");
+      const p = id && S.profiles.get(id);
+      if (!p || !(p.owners || []).includes(S.uid)) id = await S.api.findMyProfile().catch(() => null);
+      S.bereit = true;
+      if (id && S.profiles.has(id)) { S.me = S.profiles.get(id); mitProfilVerbinden(id); return; }
+    }
+    if (S.meId && S.profiles.has(S.meId) && !S.dirty) S.me = S.profiles.get(S.meId);
+    render();
+  }, (e) => { console.error(e); S.fehler = e.code || e.message; render(); });
+}
+
+start();
