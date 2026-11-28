@@ -447,9 +447,10 @@ function laeuft(t) {
   return (t.status === "offen" && t.von === S.meId) || (t.status === "angenommen" && !sicht(t).meinErledigt);
 }
 function reservierungen(ohneTausch) {
+  const ohne = new Set([].concat(ohneTausch || []));
   const geben = new Map(), bekommen = new Map();
   for (const t of S.trades) {
-    if (t.id === ohneTausch || !laeuft(t)) continue;
+    if (ohne.has(t.id) || !laeuft(t)) continue;
     const s = sicht(t);
     for (const n of s.gebe) { const e = geben.get(n) || { anzahl: 0, namen: [] }; e.anzahl++; e.namen.push(s.name); geben.set(n, e); }
     for (const n of s.bekomme) if (!bekommen.has(n)) bekommen.set(n, s.name);
@@ -491,7 +492,18 @@ function sicht(t) { // Tausch aus meiner Sicht
     meinErledigt: binVon ? t.erledigtVon : t.erledigtAn,
   };
 }
-function vorschlagText(anName, biete, wunsch, erinnerung) {
+// Meine noch offenen Vorschläge an diese Person (werden beim nächsten Vorschlag zusammengefasst)
+const offeneAn = (pid) => S.trades.filter((t) => t.status === "offen" && t.von === S.meId && t.an === pid)
+  .sort((x, y) => (x.erstellt || 0) - (y.erstellt || 0));
+const offeneVon = (pid) => S.trades.filter((t) => t.status === "offen" && t.an === S.meId && t.von === pid);
+
+function vorschlagText(anName, biete, wunsch, erinnerung, aktualisiert) {
+  if (aktualisiert) {
+    return `Hi ${anName}, ich hab meinen Tauschvorschlag in der ${CFG.titel} zusammengefasst` +
+      (biete.length ? ` – ich biete dir ${biete.join(", ")}` : "") +
+      (wunsch.length ? `${biete.length ? " und" : " –"} hätte gern ${wunsch.join(", ")}` : "") +
+      `. Schau unter „Vorschläge“: ${APP_URL}`;
+  }
   return `Hi ${anName}, ich hab dir ${erinnerung ? "vor kurzem " : ""}in der ${CFG.titel} einen Tausch vorgeschlagen` +
     (biete.length ? ` – ich biete dir ${biete.join(", ")}` : "") +
     (wunsch.length ? `${biete.length ? " und" : " –"} hätte gern ${wunsch.join(", ")}` : "") +
@@ -958,7 +970,13 @@ function partnerKarte({ p, a, b }) {
 }
 
 function oeffnePartner(id) {
-  if (S.partner !== id) S.entwurf = { biete: new Set(), wunsch: new Set(), msg: "" };
+  if (S.partner !== id) {
+    const alt = offeneAn(id);
+    S.entwurf = {
+      biete: new Set(alt.flatMap((t) => t.biete)), wunsch: new Set(alt.flatMap((t) => t.wunsch)),
+      msg: alt.length ? alt[alt.length - 1].nachricht || "" : "", basis: alt.map((t) => t.id),
+    };
+  }
   S.partner = id;
   S.gesendet = null;
   render();
@@ -1006,9 +1024,10 @@ function renderSheet() {
   const scroll = altPanel ? altPanel.scrollTop : 0;
   const zu = () => { S.partner = null; render(); };
   const E = S.entwurf;
-  const a = fuerMich(p), b = vonMir(p);
-
-  const res = reservierungen();
+  const basis = (E.basis || []).filter((id) => offeneAn(p.id).some((t) => t.id === id));
+  const res = reservierungen(basis);
+  const a = fuerMich(p, res), b = vonMir(p, res);
+  const vonIhm = offeneVon(p.id);
   const grid = (nums, art) => {
     if (!nums.length) return h("p", { class: "klein", text: art === "wunsch" ? "Hat (noch) keine Doppelten eingetragen." : "Sucht (noch) nichts." });
     const r = h("div", { class: "raster" });
@@ -1036,7 +1055,12 @@ function renderSheet() {
 
   const senden = async () => {
     if (!E.biete.size && !E.wunsch.size) return;
-    const res2 = reservierungen();
+    // Hat der andere inzwischen auf einen der alten Vorschläge reagiert? Dann neu prüfen lassen.
+    if ((E.basis || []).length !== basis.length) {
+      toast(`${p.name} hat inzwischen auf deinen ersten Vorschlag reagiert. Bitte prüf die Auswahl nochmal.`);
+      S.partner = null; oeffnePartner(p.id); return;
+    }
+    const res2 = reservierungen(basis);
     const konflikt = [...E.biete].filter((n) => (S.me.doppelte[n] || 0) > 0 && verfuegbar(n, res2) <= 0);
     if (konflikt.length) { toast(`Nr. ${konflikt.join(", ")} hast du schon jemand anderem angeboten.`); konflikt.forEach((n) => E.biete.delete(n)); render(); return; }
     const t = {
@@ -1046,9 +1070,15 @@ function renderSheet() {
     };
     try {
       await S.api.createTrade(t);
-      S.gesendet = t;
-      S.entwurf = { biete: new Set(), wunsch: new Set(), msg: "" };
-      toast("Vorschlag gesendet");
+      // alte offene Vorschläge an diese Person zurückziehen – der neue enthält alles
+      let alleWeg = true;
+      for (const id of basis) {
+        try { await S.api.updateTrade(id, { status: "zurueckgezogen" }); } catch (e) { alleWeg = false; console.warn(e); }
+      }
+      S.gesendet = { ...t, aktualisiert: basis.length > 0 };
+      S.entwurf = { biete: new Set(), wunsch: new Set(), msg: "", basis: [] };
+      toast(!basis.length ? "Vorschlag gesendet" : alleWeg ? "Vorschläge zusammengefasst und gesendet"
+        : `${p.name} hat den ersten Vorschlag gerade angenommen – der neue kommt als zweiter Vorschlag.`);
       render();
     } catch (e) { console.error(e); toast("Senden hat nicht geklappt. Internet prüfen."); }
   };
@@ -1056,7 +1086,7 @@ function renderSheet() {
   let unten;
   if (S.gesendet) {
     const g = S.gesendet;
-    const txt = vorschlagText(p.name, g.biete, g.wunsch, false);
+    const txt = vorschlagText(p.name, g.biete, g.wunsch, false, g.aktualisiert);
     unten = h("div", { class: "entwurf bescheid" },
       h("h3", { text: "Gesendet – jetzt noch Bescheid sagen!" }),
       h("p", { text: `${p.name} bekommt keine Benachrichtigung und sieht deinen Vorschlag erst beim nächsten Öffnen der App. Schick am besten gleich eine kurze WhatsApp:` }),
@@ -1074,13 +1104,19 @@ function renderSheet() {
             E.wunsch.size ? h("div", { class: "match-zeile" }, h("span", { text: "Du bekommst" }), h("div", { class: "chips" }, sortNum(E.wunsch).map((n) => h("span", { class: "chip gold", text: n })))) : null,
             E.biete.size ? h("div", { class: "match-zeile" }, h("span", { text: "Du gibst" }), h("div", { class: "chips" }, sortNum(E.biete).map((n) => h("span", { class: "chip", text: n })))) : null),
       leer ? null : h("textarea", { id: "msg", maxlength: "300", rows: "2", placeholder: "Nachricht (freiwillig), z. B. „Bin Dienstag beim Training“", oninput: (e) => (E.msg = e.target.value) }, E.msg),
-      h("button", { class: "btn voll", disabled: leer, onclick: senden, text: leer ? "Nummern auswählen" : `Tausch vorschlagen (${E.wunsch.size} gegen ${E.biete.size})` }));
+      h("button", { class: "btn voll", disabled: leer, onclick: senden, text: leer ? (basis.length ? "Alles abgewählt – Vorschlag bleibt wie er ist" : "Nummern auswählen")
+        : basis.length ? `Vorschlag aktualisieren (${E.wunsch.size} gegen ${E.biete.size})` : `Tausch vorschlagen (${E.wunsch.size} gegen ${E.biete.size})` }));
   }
 
   const panel = h("div", { class: "panel", role: "dialog", "aria-modal": "true", "aria-label": `Tauschen mit ${p.name}` },
     h("div", { class: "panel-kopf" },
       h("div", {}, h("h2", { text: p.name }), p.kontakt ? h("p", { class: "klein", text: p.kontakt }) : null),
       h("button", { class: "schliessen", "aria-label": "Schließen", onclick: zu, text: "✕" })),
+    vonIhm.length && !S.gesendet ? h("section", { class: "karte hinweis-karte" },
+      h("p", { text: `${p.name} hat dir schon ${vonIhm.length === 1 ? "einen Vorschlag" : vonIhm.length + " Vorschläge"} geschickt. Schau am besten erst dort rein.` }),
+      h("button", { class: "btn klein-btn", onclick: () => { S.partner = null; S.tab = "tausch"; render(); window.scrollTo(0, 0); }, text: "Zum Vorschlag" })) : null,
+    basis.length && !S.gesendet ? h("section", { class: "karte hinweis-karte leise" },
+      h("p", { text: `Du hast ${p.name} ${zeitText(offeneAn(p.id)[0].erstellt)} schon ${basis.length === 1 ? "einen Vorschlag" : basis.length + " Vorschläge"} geschickt. Die Nummern daraus sind unten schon ausgewählt – was du jetzt dazunimmst, wird zu einem Vorschlag zusammengefasst.` })) : null,
     (a.length || b.length) && !S.gesendet ? h("button", {
       class: "btn zweit", onclick: () => { a.forEach((n) => E.wunsch.add(n)); b.forEach((n) => E.biete.add(n)); render(); },
       text: `Alle Treffer auswählen (${a.length} für dich, ${b.length} von dir)` }) : null,
@@ -1118,18 +1154,63 @@ function viewTausch() {
   const ausgang = ts.filter((t) => t.status === "offen" && t.von === S.meId);
   const vereinbart = ts.filter((t) => t.status === "angenommen" && !sicht(t).meinErledigt);
   const archiv = ts.filter((t) => !eingang.includes(t) && !ausgang.includes(t) && !vereinbart.includes(t));
-  const block = (titel, arr, leerText) => [
+  const block = (titel, arr, leerText, karte = tauschKarte) => [
     h("h3", { class: "abschnitt-titel", text: `${titel} (${arr.length})` }),
-    arr.length ? h("div", { class: "liste" }, arr.map(tauschKarte)) : h("p", { class: "leer", text: leerText }),
+    arr.length ? h("div", { class: "liste" }, arr.map(karte)) : h("p", { class: "leer", text: leerText }),
   ];
+  // mehrere vereinbarte Tausche mit derselben Person -> eine gemeinsame Karte
+  const gruppen = [];
+  for (const t of vereinbart) {
+    const g = gruppen.find((x) => sicht(x[0]).anderer === sicht(t).anderer);
+    if (g) g.push(t); else gruppen.push([t]);
+  }
   return [
     ...block("Für dich – bitte antworten", eingang, "Keine neuen Vorschläge. Sobald dir jemand etwas anbietet, steht es hier."),
-    ...block("Vereinbart – jetzt tauschen", vereinbart, "Noch nichts vereinbart."),
+    ...block("Vereinbart – jetzt tauschen", gruppen, "Noch nichts vereinbart.", (g) => g.length === 1 ? tauschKarte(g[0]) : gruppenKarte(g)),
     ...block("Von dir gesendet – warten auf Antwort", ausgang, "Du hast gerade nichts offen. Unter „Tauschpartner“ findest du Leute, die passen."),
     archiv.length ? h("details", { class: "archiv" },
       h("summary", { text: `Erledigt & abgelehnt (${archiv.length})` }),
       h("div", { class: "liste", style: "margin-top:10px" }, archiv.map(tauschKarte))) : null,
   ];
+}
+
+// „Getauscht ✓“: Listen anpassen und den Tausch auf meiner Seite abhaken (auch für mehrere auf einmal)
+async function tauscheErledigen(liste) {
+  changeMe((m) => {
+    for (const t of liste) {
+      const s = sicht(t);
+      for (const n of s.gebe) { if (m.doppelte[n] > 1) m.doppelte[n]--; else delete m.doppelte[n]; }
+      m.hab = [...m.hab, ...s.bekomme];
+      m.fehlt = m.fehlt.filter((n) => !s.bekomme.includes(n));
+    }
+  });
+  try {
+    for (const t of liste) await S.api.updateTrade(t.id, { [sicht(t).binVon ? "erledigtVon" : "erledigtAn"]: true });
+    toast("Deine Listen sind aktualisiert");
+  } catch (e) { console.error(e); toast("Hat nicht geklappt. Internet prüfen."); }
+}
+
+function gruppenKarte(liste) {
+  const s0 = sicht(liste[0]);
+  const gebe = sortNum(liste.flatMap((t) => sicht(t).gebe));
+  const bekomme = sortNum(liste.flatMap((t) => sicht(t).bekomme));
+  let nr = null;
+  for (const t of liste) { const k = S.kontakte[t.id] || {}; nr = nr || (sicht(t).binVon ? k.telAn : k.telVon); }
+  const txt = `Hi ${s0.name}, unsere Sticker-Tausche sind abgemacht: ich gebe dir ${gebe.join(", ") || "–"}, du gibst mir ${bekomme.join(", ") || "–"}. Wann passt es dir?`;
+  const chips = (nums, gold) => h("div", { class: "chips" }, nums.map((n) => h("span", { class: "chip" + (gold ? " gold" : ""), text: n })));
+  return h("article", { class: "karte tausch" },
+    h("div", { class: "partner-kopf" },
+      h("span", { class: "partner-name", text: "Mit " + s0.name }),
+      h("span", { class: "pill ok", text: `${liste.length} Tausche angenommen` })),
+    s0.kontakt ? h("span", { class: "klein", text: s0.kontakt }) : null,
+    bekomme.length ? h("div", { class: "match-zeile" }, h("span", { text: "Du bekommst" }), chips(bekomme, true)) : null,
+    gebe.length ? h("div", { class: "match-zeile" }, h("span", { text: "Du gibst" }), chips(gebe, false)) : null,
+    liste.filter((t) => t.nachricht).map((t) => h("p", { class: "nachricht", text: t.nachricht })),
+    h("p", { class: "klein", text: "Alles zusammen beim nächsten Treffen tauschen – danach einmal abhaken, dann werden deine Listen angepasst." }),
+    nr ? h("p", { class: "klein" }, `${s0.name} ist per WhatsApp erreichbar: `, h("b", { class: "tel", text: telZeigen(nr) })) : null,
+    h("div", { class: "aktionen" },
+      h("a", { class: nr ? "btn gruen" : "btn zweit", href: waLink(txt, nr), target: "_blank", rel: "noopener", text: nr ? `${s0.name} per WhatsApp schreiben` : "Per WhatsApp verabreden" }),
+      h("button", { class: "btn gruen", onclick: () => tauscheErledigen(liste), text: "Alles getauscht ✓" })));
 }
 
 function tauschKarte(t) {
@@ -1154,14 +1235,7 @@ function tauschKarte(t) {
     return h("span", { class: "chip " + (gebe ? "" : "gold") + (p ? " weg" : ""), title: p ? `Nr. ${n} ${p}` : null, text: n });
   }));
 
-  const erledigen = () => {
-    changeMe((m) => {
-      for (const n of s.gebe) { if (m.doppelte[n] > 1) m.doppelte[n]--; else delete m.doppelte[n]; }
-      m.hab = [...m.hab, ...s.bekomme];
-      m.fehlt = m.fehlt.filter((n) => !s.bekomme.includes(n));
-    });
-    act({ [s.binVon ? "erledigtVon" : "erledigtAn"]: true }, "Deine Listen sind aktualisiert");
-  };
+  const erledigen = () => tauscheErledigen([t]);
 
   let aktionen = null;
   if (t.status === "offen" && !s.binVon) {
