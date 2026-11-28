@@ -7,8 +7,8 @@ window.TAUSCH_CONFIG = {
   hinweis: "Privat organisiert – kein Angebot des Vereins",
 
   // Für den Datenschutzhinweis in der App (Pflicht): wer betreibt die Tauschbörse?
-  betreiber: "",      // z. B. "Max Mustermann"
-  kontaktEmail: "",   // z. B. "sticker-tausch@example.de"
+  betreiber: "Christian Reinema",
+  kontaktEmail: "reinema@effact.io",
 
   // Höchste Sticker-Nummer im Album (letzte Seite im Album nachschauen!)
   anzahlSticker: 424,
