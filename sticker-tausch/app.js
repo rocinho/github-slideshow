@@ -483,14 +483,23 @@ function mitProfilVerbinden(id) {
   S.me = p ? normProfil(p) : S.me;
   if (unsubTrades) unsubTrades();
   unsubTrades = S.api.watchTrades(id, (ts) => { S.trades = ts; render(); }, (e) => console.error(e));
-  S.code = null;
-  S.api.meinCode(id).then((c) => { S.code = c; render(); }).catch((e) => console.warn("Wiederherstellungscode nicht verfügbar", e));
+  S.code = null; S.codeFehler = null;
+  S.api.meinCode(id).then((c) => { S.code = c; render(); }).catch((e) => {
+    console.warn("Wiederherstellungscode nicht verfügbar", e);
+    S.codeFehler = e.code || e.message || "unbekannt"; render();
+  });
   render();
 }
 
 // Hinweise oben im Album: Code sichern, App auf den Home-Bildschirm
 function hinweisKarten() {
   const out = [];
+  if (S.codeFehler && !S.api.demo) {
+    out.push(h("section", { class: "karte hinweis-karte" },
+      h("h3", { class: "abschnitt-titel", text: "Wiederherstellungscode fehlt" }),
+      h("p", { class: "klein", text: "Dein Album funktioniert, aber der Code zum Wiederherstellen konnte nicht erstellt werden (" + S.codeFehler + ")." +
+        " Für die Betreiber: Bitte die aktuellen Regeln aus firestore.rules in Firebase veröffentlichen. Danach die Seite neu laden." })));
+  }
   if (S.code && !lsGet("stickertausch-code-ok-" + S.meId)) {
     out.push(h("section", { class: "karte hinweis-karte" },
       h("h2", { text: "Sichere deinen Code" }),
