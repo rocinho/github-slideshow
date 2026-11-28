@@ -2,7 +2,7 @@
 // Daten: Firebase Firestore (gemeinsam) oder Demo-Modus (nur dieses Gerät).
 
 const CFG = Object.assign(
-  { titel: "Sticker-Tausch", verein: "", saison: "", anzahlSticker: 200, firebase: null },
+  { titel: "Sticker-Tauschbörse", untertitel: "", hinweis: "", anzahlSticker: 200, firebase: null },
   window.TAUSCH_CONFIG || {}
 );
 const N = Math.max(1, parseInt(CFG.anzahlSticker, 10) || 200);
@@ -428,7 +428,7 @@ function onboarding() {
   return [
     h("section", { class: "karte" },
       h("h2", { text: "Doppelte weg, Lücken zu" }),
-      h("p", { class: "lead", text: `Hier tauscht der ${CFG.verein || "Verein"} seine Sammelsticker. Leg dein Profil an – das dauert 10 Sekunden.` }),
+      h("p", { class: "lead", text: "Hier tauschen Sammler untereinander ihre Sticker fürs Album. Leg dein Profil an – das dauert 10 Sekunden." }),
       h("ol", { class: "schritte" },
         h("li", {}, h("b", { text: "Antippen: " }), "welche Sticker dir fehlen und welche du doppelt hast."),
         h("li", {}, h("b", { text: "Partner finden: " }), "die App zeigt, wer deine Nummern hat und deine Doppelten braucht."),
@@ -531,7 +531,7 @@ function viewAlbum() {
   ].filter(Boolean).join("\n");
 
   const erklaerung = {
-    fehlt: "Tippe nur die Sticker an, die dir fehlen (werden rot umrandet). Alles andere zählt als vorhanden. Nochmal tippen nimmt es wieder raus.",
+    fehlt: "Tippe nur die Sticker an, die dir fehlen (werden blau umrandet). Alles andere zählt als vorhanden. Nochmal tippen nimmt es wieder raus.",
     hab: "Tippe alle Sticker an, die du schon hast (werden grün). Alles, was nicht grün ist, sucht die App automatisch für dich.",
     doppelt: "Jedes Antippen zählt einen Doppelten mehr. Mit dem Minus unten korrigierst du.",
   }[ansicht];
@@ -836,7 +836,8 @@ function tauschKarte(t) {
 async function start() {
   document.title = CFG.titel;
   document.getElementById("titel").textContent = CFG.titel;
-  document.getElementById("untertitel").textContent = [CFG.verein, CFG.saison].filter(Boolean).join(" · ");
+  document.getElementById("untertitel").textContent = CFG.untertitel || "";
+  document.getElementById("hinweis").textContent = CFG.hinweis || "";
 
   try {
     S.api = CFG.firebase ? await firebaseApi(CFG.firebase) : demoApi();

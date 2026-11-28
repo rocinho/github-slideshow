@@ -101,7 +101,7 @@ Daten bleiben erhalten, weil sie in Firebase liegen und nicht bei Netlify.
 
 | Bereich | Was man dort macht |
 |---|---|
-| **Mein Album** | Alle 424 Nummern stehen als Kacheln da. Standard ist **„Fehlt mir“**: Man tippt nur die Sticker an, die noch fehlen (rot umrandet), alles andere zählt als vorhanden. Wer erst wenige Sticker hat, schaltet auf **„Hab ich“** und tippt die vorhandenen an. Beim Umschalten bleibt alles erhalten. Bei **„Doppelt“** zählt jedes Tippen einen Doppelten mehr (rot mit ×-Zahl), unten gibt es − und +. Wer Nummern lieber über die Tastatur eingibt: „Lieber Nummern eintippen?“ (`1-40, 57`). |
+| **Mein Album** | Alle 424 Nummern stehen als Kacheln da. Standard ist **„Fehlt mir“**: Man tippt nur die Sticker an, die noch fehlen (blau umrandet), alles andere zählt als vorhanden. Wer erst wenige Sticker hat, schaltet auf **„Hab ich“** und tippt die vorhandenen an. Beim Umschalten bleibt alles erhalten. Bei **„Doppelt“** zählt jedes Tippen einen Doppelten mehr (blau mit ×-Zahl), unten gibt es − und +. Wer Nummern lieber über die Tastatur eingibt: „Lieber Nummern eintippen?“ (`1-40, 57`). |
 | **Tauschpartner** | Alle anderen Sammler, sortiert nach Treffern. „Tausch passt“ heißt: beide haben etwas für den anderen. Antippen → Nummern auswählen → **Tausch vorschlagen**. Oben: „Wer hat Nr. 42?“ |
 | **Vorschläge** | Eingegangene Vorschläge annehmen oder ablehnen. Nach der Übergabe „Getauscht ✓“ tippen, dann werden die eigenen Listen automatisch angepasst. |
 

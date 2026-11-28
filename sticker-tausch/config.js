@@ -2,9 +2,9 @@
 //  EINSTELLUNGEN – nur diese Datei musst du anpassen.
 // =====================================================================
 window.TAUSCH_CONFIG = {
-  titel: "MTV Sticker-Tausch",
-  verein: "Mellendorfer TV von 1919 e.V.",
-  saison: "Saison 2026/27",
+  titel: "Sticker-Tauschbörse",
+  untertitel: "Für das MTV-Sammelalbum 2026/27",
+  hinweis: "Privat organisiert – kein Angebot des Vereins",
 
   // Höchste Sticker-Nummer im Album (letzte Seite im Album nachschauen!)
   anzahlSticker: 424,
