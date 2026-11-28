@@ -1130,7 +1130,9 @@ function tauschKarte(t) {
   const resOhne = reservierungen(t.id);
   const problem = (n) => !(S.me.doppelte[n] > 0) ? "hast du nicht (mehr) doppelt"
     : verfuegbar(n, resOhne) <= 0 ? `schon ${resOhne.geben.get(n).namen.join(", ")} versprochen` : null;
-  const konflikte = t.status === "offen" ? s.gebe.filter((n) => problem(n)) : [];
+  // Sperre nur bei echtem Doppel-Versprechen; „nicht doppelt eingetragen“ ist nur eine Warnung
+  const konflikte = t.status === "offen" ? s.gebe.filter((n) => S.me.doppelte[n] > 0 && problem(n)) : [];
+  const warnungen = t.status === "offen" ? s.gebe.filter((n) => !(S.me.doppelte[n] > 0)) : [];
   const chipsFuer = (nums, gebe) => h("div", { class: "chips" }, nums.map((n) => {
     const p = gebe && t.status === "offen" ? problem(n) : null;
     return h("span", { class: "chip " + (gebe ? "" : "gold") + (p ? " weg" : ""), title: p ? `Nr. ${n} ${p}` : null, text: n });
@@ -1149,6 +1151,7 @@ function tauschKarte(t) {
   if (t.status === "offen" && !s.binVon) {
     aktionen = h("div", { style: "display:grid;gap:8px" },
       konflikte.length ? h("p", { class: "fehler", text: konflikte.map((n) => `Nr. ${n} ${problem(n)}.`).join(" ") + " Annehmen geht deshalb nicht – lehne ab oder warte, bis der andere Tausch abgelehnt wurde." }) : null,
+      warnungen.length ? h("p", { class: "klein", text: `Achtung: Nr. ${warnungen.join(", ")} hast du nicht als doppelt eingetragen. Nimm nur an, wenn du sie wirklich übrig hast.` }) : null,
       h("div", { class: "aktionen" },
         h("button", { class: "btn gruen", disabled: konflikte.length > 0, onclick: () => act({ status: "angenommen" }, "Angenommen – jetzt Übergabe ausmachen"), text: "Annehmen" }),
         h("button", { class: "btn leise", onclick: () => act({ status: "abgelehnt" }, "Abgelehnt"), text: "Ablehnen" })));
