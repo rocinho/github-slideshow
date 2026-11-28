@@ -257,6 +257,7 @@ details.archiv summary { cursor: pointer; color: var(--muted); font-weight: 600;
 .tausch-hinweis { border-color: var(--gruen); background: var(--gruen-hell); }
 .entwurf.bescheid { border: 2px solid var(--gruen); }
 .entwurf.bescheid h3 { font: 700 1.35rem var(--f-display); }
+.admin-karte { border: 1.5px dashed var(--muted); box-shadow: none; }
 .hinweis-karte.leise { border: 1px solid var(--line); background: var(--surface); }
 .code-gross { font: 800 clamp(1.6rem, 8vw, 2.3rem)/1.1 var(--f-display); letter-spacing: .08em; font-variant-numeric: tabular-nums; user-select: all; overflow-wrap: anywhere; }
 .fuss { text-align: center; padding: 4px 0 8px; }

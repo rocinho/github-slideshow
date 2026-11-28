@@ -213,6 +213,11 @@ async function firebaseApi(conf) {
       await F.updateDoc(F.doc(db, "sammler", pid), { owners: F.arrayUnion(uid) });
       return pid;
     },
+    async binAdmin() {
+      try { const s = await F.getDoc(F.doc(db, "admin", "liste")); return s.exists() && (s.data().uids || []).includes(uid); }
+      catch { return false; } // kein Admin: Firebase verweigert das Lesen
+    },
+    // Funktioniert für das eigene Profil und – mit Admin-Rechten – für fremde Profile
     async profilLoeschen(pid) {
       try {
         const s = await F.getDoc(F.doc(db, "privat", pid));
@@ -283,6 +288,7 @@ function demoApi() {
     async updateTrade(id, p) { Object.assign(db.tausch[id], p, { geaendert: Date.now() }); emit(); },
     async meinCode(pid) { db.codes = db.codes || {}; db.codes[pid] = db.codes[pid] || genCode(12); emit(); return db.codes[pid]; },
     async wiederherstellen() { throw new Error("Im Demo-Modus gibt es keine Wiederherstellung."); },
+    async binAdmin() { return false; },
     async profilLoeschen(pid) { Object.assign(db.sammler[pid], { geloescht: true, name: "", kontakt: "", doppelte: {}, hab: [], fehlt: [], owners: [] }); emit(); },
   };
 }
@@ -293,7 +299,7 @@ const S = {
   profiles: new Map(), trades: [], bereit: false, fehler: null,
   tab: "album", modus: "erfassen", quickOffen: false, sel: null, quick: "", quickFehler: "",
   partner: null, entwurf: { biete: new Set(), wunsch: new Set(), msg: "" }, gesendet: null,
-  suchNr: "", zeigeWeitere: false, code: null, zeigeCode: false, loeschenBestaetigen: false, datenschutz: false, leerenBestaetigen: false,
+  suchNr: "", zeigeWeitere: false, admin: false, adminLoeschen: null, code: null, zeigeCode: false, loeschenBestaetigen: false, datenschutz: false, leerenBestaetigen: false,
   ob: { name: "", kontakt: "", code: "", fehler: "", laeuft: false },
   dirty: false, ver: 0,
 };
@@ -659,6 +665,11 @@ function viewAlbum() {
         h("a", { class: "btn zweit", href: waLink(teilenText), target: "_blank", rel: "noopener", text: "Liste in WhatsApp teilen" }),
         h("button", { class: "btn leise", onclick: () => kopieren(teilenText), text: "Liste kopieren" })),
       codeBereich(),
+      S.api.demo ? null : h("details", { class: "archiv" },
+        h("summary", { text: "Technische Infos" }),
+        h("p", { class: "klein", style: "overflow-wrap:anywhere", text: "Geräte-Kennung: " + S.uid }),
+        h("button", { class: "btn leise klein-btn", onclick: () => kopieren(S.uid), text: "Kennung kopieren" }),
+        S.admin ? h("p", { class: "klein", text: "Dieses Gerät hat Admin-Rechte." }) : null),
       h("hr", { class: "trenner" }),
       h("button", {
         class: "btn leise klein-btn", onclick: () => {
@@ -881,6 +892,16 @@ function renderSheet() {
     h("div", { class: "legende" },
       h("span", {}, h("i", { class: "t" }), "passt zu deiner Liste"),
       h("span", {}, h("i", { class: "w" }), "ausgewählt")),
+    S.admin ? h("section", { class: "karte admin-karte" },
+      h("h3", { class: "abschnitt-titel", text: "Admin" }),
+      h("p", { class: "klein", text: "Löscht Name, Kontakt und Listen dieses Profils bei allen. Der Wiederherstellungscode wird ungültig." }),
+      h("button", {
+        class: "btn leise", onclick: async () => {
+          if (S.adminLoeschen !== p.id) { S.adminLoeschen = p.id; render(); setTimeout(() => { S.adminLoeschen = null; render(); }, 5000); return; }
+          S.adminLoeschen = null;
+          try { await S.api.profilLoeschen(p.id); S.partner = null; toast(`Profil „${p.name}“ gelöscht`); render(); }
+          catch (e) { console.error(e); toast("Löschen hat nicht geklappt (" + (e.code || e.message) + ")"); }
+        }, text: S.adminLoeschen === p.id ? `„${p.name}“ endgültig löschen? Nochmal tippen` : "Profil löschen (Admin)" })) : null,
     unten);
   el.replaceChildren(h("div", { class: "hinter", onclick: zu }), panel);
   panel.scrollTop = scroll;
@@ -982,6 +1003,7 @@ async function start() {
 
   try {
     S.uid = await S.api.start();
+    S.api.binAdmin().then((a) => { S.admin = a; render(); });
   } catch (e) {
     console.error(e); S.fehler = "Anmeldung fehlgeschlagen (" + (e.code || e.message) + "). Ist „Anonym“ in Firebase Authentication aktiviert?"; render(); return;
   }

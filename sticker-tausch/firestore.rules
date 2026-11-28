@@ -13,6 +13,12 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/sammler/$(pid))
         && request.auth.uid in get(/databases/$(database)/documents/sammler/$(pid)).data.owners;
     }
+    // Admins: Geräte-Kennungen im Dokument admin/liste (Feld uids),
+    // das nur in der Firebase-Konsole angelegt werden kann.
+    function istAdmin() {
+      let pfad = /databases/$(database)/documents/admin/liste;
+      return angemeldet() && exists(pfad) && request.auth.uid in get(pfad).data.uids;
+    }
     // Neues Gerät mit Wiederherstellungscode: es muss vorher einen gültigen
     // Beitritt (mit richtigem Code) für genau dieses Profil hinterlegt haben.
     function beitrittErlaubt(pid) {
@@ -28,7 +34,8 @@ service cloud.firestore {
         && request.resource.data.name is string
         && request.resource.data.name.size() <= 40;
       allow update: if angemeldet() && (
-        (request.auth.uid in resource.data.owners
+        istAdmin()
+        || (request.auth.uid in resource.data.owners
           && request.resource.data.name is string
           && request.resource.data.name.size() <= 40)
         // Gerät per Wiederherstellungscode hinzufügen: nur sich selbst eintragen
@@ -48,12 +55,18 @@ service cloud.firestore {
       allow list: if false;
       allow create: if angemeldet() && code.size() == 12 && besitzt(request.resource.data.profil);
       allow update: if false;
-      allow delete: if angemeldet() && besitzt(resource.data.profil);
+      allow delete: if angemeldet() && (besitzt(resource.data.profil) || istAdmin());
     }
 
     // Der eigene Code, nur für die Besitzer lesbar (für „Code anzeigen“).
     match /privat/{pid} {
-      allow read, write: if angemeldet() && besitzt(pid);
+      allow read, write: if angemeldet() && (besitzt(pid) || istAdmin());
+    }
+
+    // Admin-Liste: nur in der Firebase-Konsole bearbeitbar; lesen darf nur, wer drinsteht.
+    match /admin/{doc} {
+      allow get: if angemeldet() && request.auth.uid in resource.data.uids;
+      allow list, write: if false;
     }
 
     // Beitrittsantrag eines neuen Geräts: nur mit passendem Code.

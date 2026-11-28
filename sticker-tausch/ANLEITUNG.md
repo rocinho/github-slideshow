@@ -155,6 +155,21 @@ ggf. `kopplung`). Das versprichst du auch im Datenschutzhinweis.
    Bei Kindern sollten die Eltern Bescheid wissen.
 5. **Löschen:** Jeder kann sein Profil selbst löschen. Nach der Saison löschst du alles.
 
+## Admin: unpassende Profile löschen
+
+Als Admin siehst du beim Antippen eines Sammlers unten den Knopf **„Profil löschen (Admin)“**.
+Einmalig einrichten:
+
+1. In der App: *Mein Album → Technische Infos → Kennung kopieren*.
+2. In Firebase: *Firestore → Daten → „+ Sammlung starten“*.
+   - Sammlungs-ID: `admin`
+   - Dokument-ID: `liste`
+   - Feld: `uids`, Typ **array**, darin ein Eintrag vom Typ **string** mit der kopierten Kennung
+3. Speichern und die App neu laden. Unter *Technische Infos* steht jetzt „Dieses Gerät hat Admin-Rechte“.
+
+Die Kennung gehört zu diesem Browser auf diesem Gerät. Für ein zweites Gerät oder nach dem
+Löschen der Browserdaten die neue Kennung zusätzlich ins Array eintragen.
+
 ## Wie viele können mitmachen?
 
 Der kostenlose Firebase-Tarif erlaubt 50.000 Lesezugriffe und 20.000 Speichervorgänge pro Tag.
