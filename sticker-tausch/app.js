@@ -665,11 +665,6 @@ function viewAlbum() {
         h("a", { class: "btn zweit", href: waLink(teilenText), target: "_blank", rel: "noopener", text: "Liste in WhatsApp teilen" }),
         h("button", { class: "btn leise", onclick: () => kopieren(teilenText), text: "Liste kopieren" })),
       codeBereich(),
-      S.api.demo ? null : h("details", { class: "archiv" },
-        h("summary", { text: "Technische Infos" }),
-        h("p", { class: "klein", style: "overflow-wrap:anywhere", text: "Geräte-Kennung: " + S.uid }),
-        h("button", { class: "btn leise klein-btn", onclick: () => kopieren(S.uid), text: "Kennung kopieren" }),
-        S.admin ? h("p", { class: "klein", text: "Dieses Gerät hat Admin-Rechte." }) : null),
       h("hr", { class: "trenner" }),
       h("button", {
         class: "btn leise klein-btn", onclick: () => {

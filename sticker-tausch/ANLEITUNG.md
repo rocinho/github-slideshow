@@ -160,12 +160,16 @@ ggf. `kopplung`). Das versprichst du auch im Datenschutzhinweis.
 Als Admin siehst du beim Antippen eines Sammlers unten den Knopf **„Profil löschen (Admin)“**.
 Einmalig einrichten:
 
-1. In der App: *Mein Album → Technische Infos → Kennung kopieren*.
+1. Deine Geräte-Kennung findest du nur in Firebase (die App zeigt sie niemandem an):
+   *Firestore → Daten → sammler →* dein Profil anklicken → Feld `owners`. Jeder Eintrag
+   dort ist eines deiner Geräte.
 2. In Firebase: *Firestore → Daten → „+ Sammlung starten“*.
    - Sammlungs-ID: `admin`
    - Dokument-ID: `liste`
-   - Feld: `uids`, Typ **array**, darin ein Eintrag vom Typ **string** mit der kopierten Kennung
-3. Speichern und die App neu laden. Unter *Technische Infos* steht jetzt „Dieses Gerät hat Admin-Rechte“.
+   - Feld: `uids`, Typ **array**, darin je Gerät ein Eintrag vom Typ **string** mit der Kennung
+     aus `owners`
+3. Speichern und die App neu laden. Beim Antippen eines Sammlers erscheint jetzt unten
+   „Profil löschen (Admin)“.
 
 Die Kennung gehört zu diesem Browser auf diesem Gerät. Für ein zweites Gerät oder nach dem
 Löschen der Browserdaten die neue Kennung zusätzlich ins Array eintragen.
