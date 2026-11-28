@@ -12,15 +12,12 @@ window.TAUSCH_CONFIG = {
   // Firebase-Zugangsdaten hier einfügen (siehe ANLEITUNG.md, Schritt 4).
   // Solange hier null steht, läuft die App im Demo-Modus:
   // Daten bleiben dann nur auf dem eigenen Handy.
-  firebase: null
-  /* Beispiel:
   firebase: {
-    apiKey: "AIza...",
-    authDomain: "mtv-sticker.firebaseapp.com",
-    projectId: "mtv-sticker",
-    storageBucket: "mtv-sticker.appspot.com",
-    messagingSenderId: "1234567890",
-    appId: "1:1234567890:web:abc123"
+    apiKey: "AIzaSyCxlTYccvVWY7i6tok4w8HK4kAUyJltWoY",
+    authDomain: "mtv-stickertausch.firebaseapp.com",
+    projectId: "mtv-stickertausch",
+    storageBucket: "mtv-stickertausch.firebasestorage.app",
+    messagingSenderId: "442749483589",
+    appId: "1:442749483589:web:a8726f45162a56e930c12c"
   }
-  */
 };
