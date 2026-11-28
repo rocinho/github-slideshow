@@ -178,10 +178,14 @@ textarea { resize: vertical; min-height: 64px; }
   content: "✓"; position: absolute; top: -7px; right: -7px; width: 20px; height: 20px; border-radius: 50%;
   background: var(--ink); color: var(--surface); font: 700 .75rem/20px var(--f-body); text-align: center;
 }
+.tile.reserviert { opacity: .45; text-decoration: line-through; border-style: dashed; }
+.tile.angefragt { border: 2px dotted var(--muted); }
 .legende { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .82rem; color: var(--muted); }
 .legende i { display: inline-block; width: 13px; height: 15px; border-radius: 3px; vertical-align: -3px; margin-right: 5px; border: 1.5px solid var(--line); }
 .legende i { border-style: dashed; }
 .legende i.h { background: var(--gruen); border: 1.5px solid var(--gruen); }
+.legende i.r { opacity: .45; border-style: dashed; }
+.legende i.a { border: 2px dotted var(--muted); }
 .legende i.hl { background: var(--gruen-hell); border: 1.5px solid var(--gruen-hell); }
 .legende i.f { background: var(--rot-hell); border: 2px dashed var(--rot); }
 .legende i.d { background: var(--rot); border: 1.5px solid var(--rot); }

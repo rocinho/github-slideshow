@@ -440,21 +440,40 @@ async function flush() {
 window.addEventListener("pagehide", () => { if (S.dirty) flush(); });
 
 // ---------------------------------------------------------------- Matching
-function fuerMich(p) { // Nummern, die p doppelt hat und ich suche
+// Reservierungen: Doppelte, die ich in laufenden Tauschen anbiete, und Fehlende, die ich
+// schon angefragt habe. Laufend = mein offener Vorschlag oder angenommen, aber noch nicht abgehakt.
+function laeuft(t) {
+  return (t.status === "offen" && t.von === S.meId) || (t.status === "angenommen" && !sicht(t).meinErledigt);
+}
+function reservierungen(ohneTausch) {
+  const geben = new Map(), bekommen = new Map();
+  for (const t of S.trades) {
+    if (t.id === ohneTausch || !laeuft(t)) continue;
+    const s = sicht(t);
+    for (const n of s.gebe) { const e = geben.get(n) || { anzahl: 0, namen: [] }; e.anzahl++; e.namen.push(s.name); geben.set(n, e); }
+    for (const n of s.bekomme) if (!bekommen.has(n)) bekommen.set(n, s.name);
+  }
+  return { geben, bekommen };
+}
+// Wie viele Exemplare von n kann ich noch anbieten?
+function verfuegbar(n, res) { return (S.me?.doppelte[n] || 0) - (res.geben.get(n)?.anzahl || 0); }
+
+function fuerMich(p, res = reservierungen()) { // Nummern, die p doppelt hat und ich suche (noch nicht angefragt)
   if (!S.me) return [];
   const g = new Set(S.me.gesucht);
-  return sortNum(Object.keys(p.doppelte).filter((n) => g.has(+n)));
+  return sortNum(Object.keys(p.doppelte).filter((n) => g.has(+n) && !res.bekommen.has(+n)));
 }
-function vonMir(p) { // Nummern, die p sucht und ich doppelt habe
+function vonMir(p, res = reservierungen()) { // Nummern, die p sucht und ich doppelt (und noch frei) habe
   if (!S.me) return [];
-  return p.gesucht.filter((n) => S.me.doppelte[n] > 0);
+  return p.gesucht.filter((n) => verfuegbar(n, res) > 0);
 }
 function andere() {
   return [...S.profiles.values()].filter((p) => p.id !== S.meId);
 }
 function partnerRanking() {
+  const res = reservierungen();
   return andere()
-    .map((p) => { const a = fuerMich(p), b = vonMir(p); return { p, a, b, score: Math.min(a.length, b.length) * 100 + a.length * 2 + b.length }; })
+    .map((p) => { const a = fuerMich(p, res), b = vonMir(p, res); return { p, a, b, score: Math.min(a.length, b.length) * 100 + a.length * 2 + b.length }; })
     .sort((x, y) => y.score - x.score || x.p.name.localeCompare(y.p.name, "de"));
 }
 function nameVon(id, fallback) { return S.profiles.get(id)?.name || fallback || "Jemand"; }
@@ -863,7 +882,7 @@ function renderStepper() {
   const d = S.me.doppelte[n] || 0;
   el.replaceChildren(h("div", { class: "innen" },
     h("span", { class: "nr", text: "#" + n }),
-    h("span", { class: "text", text: "doppelt" }),
+    h("span", { class: "text", text: (() => { const r = reservierungen().geben.get(n); return r ? `doppelt · ${r.anzahl} für ${r.namen.join(", ")} reserviert` : "doppelt"; })() }),
     h("button", { "aria-label": "eins weniger", onclick: () => changeMe((m) => { if (m.doppelte[n] > 1) m.doppelte[n]--; else delete m.doppelte[n]; }) }, "−"),
     h("span", { class: "anzahl", text: d }),
     h("button", { "aria-label": "eins mehr", onclick: () => changeMe((m) => (m.doppelte[n] = (m.doppelte[n] || 0) + 1)) }, "+"),
@@ -973,17 +992,27 @@ function renderSheet() {
   const E = S.entwurf;
   const a = fuerMich(p), b = vonMir(p);
 
+  const res = reservierungen();
   const grid = (nums, art) => {
     if (!nums.length) return h("p", { class: "klein", text: art === "wunsch" ? "Hat (noch) keine Doppelten eingetragen." : "Sucht (noch) nichts." });
     const r = h("div", { class: "raster" });
     for (const n of nums) {
       const set = art === "wunsch" ? E.wunsch : E.biete;
-      const treffer = art === "wunsch" ? S.me.gesucht.includes(n) : S.me.doppelte[n] > 0;
-      const cls = ["tile", set.has(n) ? "gewaehlt" : treffer ? "treffer" : ""].join(" ");
+      // geben: Doppelter, der schon komplett anderen versprochen ist -> gesperrt
+      const gesperrt = art === "biete" && (S.me.doppelte[n] || 0) > 0 && verfuegbar(n, res) <= 0;
+      const angefragtBei = art === "wunsch" ? res.bekommen.get(n) : null;
+      const treffer = art === "wunsch" ? S.me.gesucht.includes(n) && !angefragtBei : verfuegbar(n, res) > 0;
+      const cls = ["tile", set.has(n) ? "gewaehlt" : gesperrt ? "reserviert" : angefragtBei ? "angefragt" : treffer ? "treffer" : ""].join(" ");
       const anz = art === "wunsch" ? p.doppelte[n] : 0;
+      const info = gesperrt ? `schon ${res.geben.get(n).namen.join(", ")} angeboten` : angefragtBei ? `schon bei ${angefragtBei} angefragt` : treffer ? "passt" : "";
       r.append(h("button", {
-        class: cls, "aria-pressed": String(set.has(n)), "aria-label": `Nummer ${n}` + (treffer ? ", passt" : ""),
-        onclick: () => { set.has(n) ? set.delete(n) : set.add(n); render(); },
+        class: cls, "aria-pressed": String(set.has(n)), "aria-label": `Nummer ${n}` + (info ? ", " + info : ""), title: info || null,
+        onclick: () => {
+          if (set.has(n)) { set.delete(n); render(); return; }
+          if (gesperrt) { toast(`Nr. ${n} hast du ${info} – erst wenn das abgelehnt wird, ist sie wieder frei.`); return; }
+          if (angefragtBei) toast(`Nr. ${n} hast du schon bei ${angefragtBei} angefragt – trotzdem ausgewählt.`);
+          set.add(n); render();
+        },
       }, String(n), anz > 1 && !set.has(n) ? h("span", { class: "badge", text: "×" + anz }) : null));
     }
     return r;
@@ -991,6 +1020,9 @@ function renderSheet() {
 
   const senden = async () => {
     if (!E.biete.size && !E.wunsch.size) return;
+    const res2 = reservierungen();
+    const konflikt = [...E.biete].filter((n) => (S.me.doppelte[n] || 0) > 0 && verfuegbar(n, res2) <= 0);
+    if (konflikt.length) { toast(`Nr. ${konflikt.join(", ")} hast du schon jemand anderem angeboten.`); konflikt.forEach((n) => E.biete.delete(n)); render(); return; }
     const t = {
       von: S.meId, an: p.id, vonName: S.me.name, anName: p.name,
       biete: sortNum(E.biete), wunsch: sortNum(E.wunsch), nachricht: E.msg.trim().slice(0, 300),
@@ -1044,7 +1076,9 @@ function renderSheet() {
       grid(p.gesucht, "biete")),
     h("div", { class: "legende" },
       h("span", {}, h("i", { class: "t" }), "passt zu deiner Liste"),
-      h("span", {}, h("i", { class: "w" }), "ausgewählt")),
+      h("span", {}, h("i", { class: "w" }), "ausgewählt"),
+      h("span", {}, h("i", { class: "r" }), "schon anderen angeboten"),
+      h("span", {}, h("i", { class: "a" }), "schon angefragt")),
     S.admin ? h("section", { class: "karte admin-karte" },
       h("h3", { class: "abschnitt-titel", text: "Admin" }),
       h("p", { class: "klein", text: "Löscht Name, Kontakt und Listen dieses Profils bei allen. Der Wiederherstellungscode wird ungültig." }),
@@ -1092,9 +1126,14 @@ function tauschKarte(t) {
     zurueckgezogen: h("span", { class: "pill nein", text: "zurückgezogen" }),
   }[t.status];
 
+  // Was ich in diesem Tausch geben soll, aber nicht (mehr) frei habe
+  const resOhne = reservierungen(t.id);
+  const problem = (n) => !(S.me.doppelte[n] > 0) ? "hast du nicht (mehr) doppelt"
+    : verfuegbar(n, resOhne) <= 0 ? `schon ${resOhne.geben.get(n).namen.join(", ")} versprochen` : null;
+  const konflikte = t.status === "offen" ? s.gebe.filter((n) => problem(n)) : [];
   const chipsFuer = (nums, gebe) => h("div", { class: "chips" }, nums.map((n) => {
-    const fehlt = gebe && t.status !== "angenommen" && !(S.me.doppelte[n] > 0);
-    return h("span", { class: "chip " + (gebe ? "" : "gold") + (fehlt ? " weg" : ""), title: fehlt ? "Hast du nicht mehr doppelt" : null, text: n });
+    const p = gebe && t.status === "offen" ? problem(n) : null;
+    return h("span", { class: "chip " + (gebe ? "" : "gold") + (p ? " weg" : ""), title: p ? `Nr. ${n} ${p}` : null, text: n });
   }));
 
   const erledigen = () => {
@@ -1108,9 +1147,11 @@ function tauschKarte(t) {
 
   let aktionen = null;
   if (t.status === "offen" && !s.binVon) {
-    aktionen = h("div", { class: "aktionen" },
-      h("button", { class: "btn gruen", onclick: () => act({ status: "angenommen" }, "Angenommen – jetzt Übergabe ausmachen"), text: "Annehmen" }),
-      h("button", { class: "btn leise", onclick: () => act({ status: "abgelehnt" }, "Abgelehnt"), text: "Ablehnen" }));
+    aktionen = h("div", { style: "display:grid;gap:8px" },
+      konflikte.length ? h("p", { class: "fehler", text: konflikte.map((n) => `Nr. ${n} ${problem(n)}.`).join(" ") + " Annehmen geht deshalb nicht – lehne ab oder warte, bis der andere Tausch abgelehnt wurde." }) : null,
+      h("div", { class: "aktionen" },
+        h("button", { class: "btn gruen", disabled: konflikte.length > 0, onclick: () => act({ status: "angenommen" }, "Angenommen – jetzt Übergabe ausmachen"), text: "Annehmen" }),
+        h("button", { class: "btn leise", onclick: () => act({ status: "abgelehnt" }, "Abgelehnt"), text: "Ablehnen" })));
   } else if (t.status === "offen" && s.binVon) {
     aktionen = h("div", { class: "aktionen" },
       h("a", { class: "btn zweit klein-btn", href: waLink(vorschlagText(s.name, t.biete, t.wunsch, true)), target: "_blank", rel: "noopener", text: "Per WhatsApp erinnern" }),
