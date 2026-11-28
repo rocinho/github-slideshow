@@ -149,10 +149,10 @@ async function firebaseApi(conf) {
       uid = u ? u.uid : (await U.signInAnonymously(auth)).user.uid;
       return uid;
     },
-    async findMyProfile() {
-      const q = F.query(F.collection(db, "sammler"), F.where("owners", "array-contains", uid), F.limit(1));
+    async findMyProfiles() { // alle Profile, die zu diesem Gerät gehören (z. B. Geschwister)
+      const q = F.query(F.collection(db, "sammler"), F.where("owners", "array-contains", uid));
       const s = await F.getDocs(q);
-      return s.empty ? null : s.docs[0].id;
+      return s.docs.filter((d) => !d.data().geloescht).map((d) => d.id);
     },
     async createProfile(data) {
       const ref = await F.addDoc(F.collection(db, "sammler"), { ...data, owners: [uid], erstellt: F.serverTimestamp(), geaendert: F.serverTimestamp() });
@@ -190,8 +190,8 @@ async function firebaseApi(conf) {
         cb([...map.values()]);
       }, err);
     },
-    watchTrades(pid, cb, err) {
-      const q = F.query(F.collection(db, "tausch"), F.where("teilnehmer", "array-contains", pid));
+    watchTrades(pids, cb, err) { // Tausche aller eigenen Profile (max. 30)
+      const q = F.query(F.collection(db, "tausch"), F.where("teilnehmer", "array-contains-any", pids.slice(0, 30)));
       return F.onSnapshot(q, (s) => cb(s.docs.map(mapTrade)), err);
     },
     createTrade: (t) => F.addDoc(F.collection(db, "tausch"), { ...t, erstellt: F.serverTimestamp(), geaendert: F.serverTimestamp() }),
@@ -246,7 +246,7 @@ function demoApi() {
     lsSet(KEY, JSON.stringify(db));
     const ps = Object.values(db.sammler);
     pL.forEach((f) => f(structuredClone(ps)));
-    tL.forEach(([pid, f]) => f(structuredClone(Object.values(db.tausch).filter((t) => t.teilnehmer.includes(pid)))));
+    tL.forEach(([pids, f]) => f(structuredClone(Object.values(db.tausch).filter((t) => t.teilnehmer.some((x) => pids.includes(x))))));
   };
   function seed() {
     let s = 7;
@@ -266,7 +266,7 @@ function demoApi() {
   return {
     demo: true,
     async start() { return ich; },
-    async findMyProfile() { return Object.values(db.sammler).find((p) => p.owners.includes(ich))?.id || null; },
+    async findMyProfiles() { return Object.values(db.sammler).filter((p) => p.owners.includes(ich) && !p.geloescht).map((p) => p.id); },
     async createProfile(data) {
       const id = genId();
       db.sammler[id] = { id, ...data, owners: [ich] };
@@ -283,7 +283,7 @@ function demoApi() {
     },
     async saveProfile(id, patch) { Object.assign(db.sammler[id], structuredClone(patch)); emit(); },
     watchProfiles(cb) { const f = cb; pL.add(f); setTimeout(emit, 0); return () => pL.delete(f); },
-    watchTrades(pid, cb) { const e = [pid, cb]; tL.add(e); setTimeout(emit, 0); return () => tL.delete(e); },
+    watchTrades(pids, cb) { const e = [pids, cb]; tL.add(e); setTimeout(emit, 0); return () => tL.delete(e); },
     async createTrade(t) { const id = genId(); db.tausch[id] = { id, ...structuredClone(t), erstellt: Date.now() }; emit(); },
     async updateTrade(id, p) { Object.assign(db.tausch[id], p, { geaendert: Date.now() }); emit(); },
     async meinCode(pid) { db.codes = db.codes || {}; db.codes[pid] = db.codes[pid] || genCode(12); emit(); return db.codes[pid]; },
@@ -301,9 +301,34 @@ const S = {
   partner: null, entwurf: { biete: new Set(), wunsch: new Set(), msg: "" }, gesendet: null,
   suchNr: "", zeigeWeitere: false, admin: false, adminLoeschen: null, code: null, zeigeCode: false, loeschenBestaetigen: false, datenschutz: false, leerenBestaetigen: false,
   ob: { name: "", kontakt: "", code: "", fehler: "", laeuft: false },
+  meineIds: [], tradesAlle: [], neuesProfil: false, wechsle: false,
   dirty: false, ver: 0,
 };
-let unsubTrades = null;
+let unsubTrades = null, tradesFuer = "";
+
+// Eigene Profile (ein Gerät kann mehrere haben, z. B. für Geschwister)
+const meine = () => S.meineIds.filter((id) => S.profiles.has(id));
+function setzeTrades() { S.trades = S.tradesAlle.filter((t) => t.teilnehmer.includes(S.meId)); }
+function aufgabenFuer(pid) {
+  return S.tradesAlle.filter((t) => (t.status === "offen" && t.an === pid) ||
+    (t.status === "angenommen" && t.teilnehmer.includes(pid) && !(t.von === pid ? t.erledigtVon : t.erledigtAn))).length;
+}
+function beobachteTrades() {
+  const ids = [...new Set([...S.meineIds, S.meId].filter(Boolean))];
+  const schluessel = ids.slice().sort().join(",");
+  if (schluessel === tradesFuer) return;
+  tradesFuer = schluessel;
+  if (unsubTrades) unsubTrades();
+  unsubTrades = S.api.watchTrades(ids, (ts) => { S.tradesAlle = ts; setzeTrades(); render(); }, (e) => console.error(e));
+}
+async function wechsleProfil(id) {
+  if (id === S.meId) return;
+  if (S.dirty) { clearTimeout(saveTimer); await flush(); } // Änderungen am bisherigen Album erst speichern
+  S.partner = null; S.sel = null; S.zeigeCode = false; S.gesendet = null;
+  S.entwurf = { biete: new Set(), wunsch: new Set(), msg: "" };
+  mitProfilVerbinden(id);
+  window.scrollTo(0, 0);
+}
 
 // ---------------------------------------------------------------- Speichern
 let saveTimer;
@@ -388,6 +413,7 @@ function render() {
   const app = document.getElementById("app");
   app.replaceChildren(...viewInhalt().filter(Boolean));
   renderTabs();
+  renderProfilwahl();
   renderStepper();
   renderSheet();
 
@@ -403,7 +429,7 @@ function render() {
 function viewInhalt() {
   if (S.fehler) return [fehlerKarte()];
   if (!S.bereit) return [h("p", { class: "laden", text: "Lade Tauschbörse …" })];
-  if (!S.me) return onboarding();
+  if (!S.me || S.neuesProfil) return onboarding();
   if (S.tab === "partner") return viewPartner();
   if (S.tab === "tausch") return viewTausch();
   return viewAlbum();
@@ -417,6 +443,23 @@ function fehlerKarte() {
     h("button", { class: "btn", onclick: () => location.reload(), text: "Neu laden" }));
 }
 
+function renderProfilwahl() {
+  const el = document.getElementById("profilwahl");
+  const ids = meine();
+  const zeigen = S.me && ids.length > 1;
+  el.hidden = !zeigen;
+  if (!zeigen) return;
+  el.replaceChildren(h("div", { class: "profilwahl-innen" },
+    h("span", { class: "profilwahl-label", text: "Album von" }),
+    h("div", { class: "profilwahl-chips", role: "group", "aria-label": "Album wechseln" },
+      ids.map((id) => {
+        const p = S.profiles.get(id);
+        const n = id === S.meId ? 0 : aufgabenFuer(id);
+        return h("button", { class: "profil-chip", "aria-pressed": String(id === S.meId), onclick: () => wechsleProfil(id) },
+          p.name || "Ohne Namen", n ? h("span", { class: "zahl", text: n }) : null);
+      }))));
+}
+
 function renderTabs() {
   const nav = document.getElementById("tabs");
   nav.hidden = !S.me;
@@ -424,7 +467,7 @@ function renderTabs() {
   const auf = offeneAufgaben();
   const perfekt = partnerRanking().filter((r) => r.a.length && r.b.length).length;
   const tab = (id, label, zahl) => {
-    const b = h("button", { "aria-current": S.tab === id ? "page" : null, onclick: () => { S.tab = id; S.sel = null; render(); window.scrollTo(0, 0); } });
+    const b = h("button", { "aria-current": S.tab === id ? "page" : null, onclick: () => { S.tab = id; S.sel = null; S.neuesProfil = false; render(); window.scrollTo(0, 0); } });
     b.innerHTML = ICONS[id];
     b.append(h("span", { text: label }));
     if (zahl) b.append(h("span", { class: "zahl", text: zahl }));
@@ -446,6 +489,7 @@ function onboarding() {
     ob.laeuft = true; render();
     try {
       const id = await S.api.createProfile({ name: name.slice(0, 40), kontakt: ob.kontakt.trim().slice(0, 80), doppelte: {}, erfassung: "fehlt", hab: [], fehlt: [] });
+      S.ob = { name: "", kontakt: "", code: "", fehler: "", laeuft: false };
       mitProfilVerbinden(id);
       toast("Profil angelegt");
     } catch (err) { ob.fehler = "Anlegen hat nicht geklappt: " + err.message; ob.laeuft = false; render(); }
@@ -458,44 +502,53 @@ function onboarding() {
     try {
       const id = await S.api.wiederherstellen(code);
       lsSet("stickertausch-code-ok-" + id, "1"); // Code ist ja offensichtlich gesichert
+      S.ob = { name: "", kontakt: "", code: "", fehler: "", laeuft: false };
       mitProfilVerbinden(id);
       toast("Willkommen zurück – dein Album ist wieder da");
     }
     catch (err) { ob.fehler = err.message; ob.laeuft = false; render(); }
   };
+  const weiteres = S.neuesProfil && S.me;
   return [
     h("section", { class: "karte" },
-      h("h2", { text: "Doppelte weg, Lücken zu" }),
-      h("p", { class: "lead", text: "Hier tauschen Sammler untereinander ihre Sticker fürs Album. Leg dein Profil an – das dauert 10 Sekunden." }),
-      h("ol", { class: "schritte" },
+      weiteres
+        ? [h("h2", { text: "Weiteres Album anlegen" }),
+           h("p", { class: "lead", text: "Zum Beispiel für ein Geschwisterkind. Jedes Album hat eigene Listen, eigene Tauschvorschläge und einen eigenen Wiederherstellungscode. Oben kannst du dann zwischen den Alben wechseln." }),
+           h("button", { class: "btn leise klein-btn", onclick: () => { S.neuesProfil = false; S.ob.fehler = ""; render(); }, text: "← Abbrechen" })]
+        : [h("h2", { text: "Doppelte weg, Lücken zu" }),
+           h("p", { class: "lead", text: "Hier tauschen Sammler untereinander ihre Sticker fürs Album. Leg dein Profil an – das dauert 10 Sekunden." })],
+      weiteres ? null : h("ol", { class: "schritte" },
         h("li", {}, h("b", { text: "Antippen: " }), "welche Sticker dir fehlen und welche du doppelt hast."),
         h("li", {}, h("b", { text: "Partner finden: " }), "die App zeigt, wer deine Nummern hat und deine Doppelten braucht."),
         h("li", {}, h("b", { text: "Vorschlag schicken, " }), "annehmen lassen und beim Training tauschen.")),
       h("form", { class: "karte", style: "box-shadow:none", onsubmit: anlegen },
-        h("label", { for: "ob-name" }, "Dein Name",
+        h("label", { for: "ob-name" }, weiteres ? "Name (z. B. des Kindes)" : "Dein Name",
           h("input", { type: "text", id: "ob-name", autocomplete: "given-name", maxlength: "40", placeholder: "z. B. Paul S.", value: ob.name, oninput: (e) => (ob.name = e.target.value) })),
         h("label", { for: "ob-kontakt" }, "Wie erreicht man dich? (freiwillig)",
           h("input", { type: "text", id: "ob-kontakt", maxlength: "80", placeholder: "z. B. E-Jugend, Papa von Paul, WhatsApp-Gruppe", value: ob.kontakt, oninput: (e) => (ob.kontakt = e.target.value) })),
         h("p", { class: "klein", text: "Name und Kontakt sehen alle, die den Link haben. Bitte keine Adresse eintragen." }),
         h("button", { class: "btn voll", type: "submit", disabled: ob.laeuft, text: ob.laeuft ? "Einen Moment …" : "Profil anlegen" }))),
     S.api.demo ? null : h("section", { class: "karte" },
-      h("h3", { class: "abschnitt-titel", text: "Du hattest schon ein Profil?" }),
+      h("h3", { class: "abschnitt-titel", text: weiteres ? "Album mit Wiederherstellungscode holen" : "Du hattest schon ein Profil?" }),
       h("p", { class: "klein", text: "Gib deinen Wiederherstellungscode ein (steht auf deinem Screenshot). Dann ist dein Album sofort wieder da – auch auf einem neuen Handy." }),
       h("form", { class: "zeile", onsubmit: verbinden },
         h("input", { type: "text", id: "ob-code", class: "wachsen", maxlength: "20", autocapitalize: "characters", autocomplete: "off", placeholder: "XXXX-XXXX-XXXX", value: ob.code, oninput: (e) => (ob.code = e.target.value) }),
         h("button", { class: "btn zweit", type: "submit", disabled: ob.laeuft, text: "Album holen" }))),
     ob.fehler ? h("p", { class: "fehler", text: ob.fehler }) : null,
-    fussLinks(),
+    weiteres ? null : fussLinks(),
   ];
 }
 
 function mitProfilVerbinden(id) {
+  if (S.meId !== id) { S.modus = "erfassen"; S.sel = null; S.quick = ""; S.quickFehler = ""; } // anderes Album: wieder bei „Fehlt mir“ starten
   S.meId = id;
+  S.neuesProfil = false;
+  if (!S.meineIds.includes(id)) S.meineIds = [...S.meineIds, id];
   lsSet("stickertausch-profil", id);
   const p = S.profiles.get(id);
   S.me = p ? normProfil(p) : S.me;
-  if (unsubTrades) unsubTrades();
-  unsubTrades = S.api.watchTrades(id, (ts) => { S.trades = ts; render(); }, (e) => console.error(e));
+  setzeTrades();
+  beobachteTrades();
   S.code = null; S.codeFehler = null;
   S.api.meinCode(id).then((c) => { S.code = c; render(); }).catch((e) => {
     console.warn("Wiederherstellungscode nicht verfügbar", e);
@@ -665,6 +718,7 @@ function viewAlbum() {
         h("a", { class: "btn zweit", href: waLink(teilenText), target: "_blank", rel: "noopener", text: "Liste in WhatsApp teilen" }),
         h("button", { class: "btn leise", onclick: () => kopieren(teilenText), text: "Liste kopieren" })),
       codeBereich(),
+      h("button", { class: "btn leise", onclick: () => { S.neuesProfil = true; S.ob = { name: "", kontakt: S.me.kontakt || "", code: "", fehler: "", laeuft: false }; render(); window.scrollTo(0, 0); }, text: "+ Weiteres Album anlegen (z. B. Geschwister)" }),
       h("hr", { class: "trenner" }),
       h("button", {
         class: "btn leise klein-btn", onclick: () => {
@@ -678,8 +732,13 @@ function viewAlbum() {
           if (!S.loeschenBestaetigen) { S.loeschenBestaetigen = true; render(); setTimeout(() => { S.loeschenBestaetigen = false; render(); }, 5000); return; }
           S.loeschenBestaetigen = false;
           try {
-            await S.api.profilLoeschen(S.meId);
-            try { localStorage.removeItem("stickertausch-profil"); localStorage.removeItem("stickertausch-code-ok-" + S.meId); } catch { /* egal */ }
+            const weg = S.meId;
+            await S.api.profilLoeschen(weg);
+            try { localStorage.removeItem("stickertausch-code-ok-" + weg); } catch { /* egal */ }
+            S.meineIds = S.meineIds.filter((x) => x !== weg);
+            const rest = meine().filter((x) => x !== weg);
+            if (rest.length) { S.dirty = false; S.meId = null; mitProfilVerbinden(rest[0]); toast("Album gelöscht"); return; }
+            try { localStorage.removeItem("stickertausch-profil"); } catch { /* egal */ }
             location.reload();
           } catch (e) { console.error(e); toast("Löschen hat nicht geklappt. Internet prüfen."); }
         }, text: S.loeschenBestaetigen ? "Profil und alle Einträge endgültig löschen? Nochmal tippen" : "Mein Profil löschen" })),
@@ -1008,11 +1067,15 @@ async function start() {
     S.profiles = new Map(liste.filter((p) => !p.geloescht).map((p) => [p.id, normProfil(p)]));
     if (ersterSnapshot) {
       ersterSnapshot = false;
-      let id = lsGet("stickertausch-profil");
-      const p = id && S.profiles.get(id);
-      if (!p || !(p.owners || []).includes(S.uid)) id = await S.api.findMyProfile().catch(() => null);
+      const gemerkt = lsGet("stickertausch-profil");
+      S.meineIds = await S.api.findMyProfiles().catch(() => {
+        const p = gemerkt && S.profiles.get(gemerkt); // offline: wenigstens das gemerkte Profil
+        return p && (p.owners || []).includes(S.uid) ? [gemerkt] : [];
+      });
       S.bereit = true;
-      if (id && S.profiles.has(id)) { S.me = S.profiles.get(id); mitProfilVerbinden(id); return; }
+      const ids = meine();
+      const id = ids.includes(gemerkt) ? gemerkt : ids[0];
+      if (id) { S.me = S.profiles.get(id); mitProfilVerbinden(id); return; }
     }
     if (S.meId && S.profiles.has(S.meId) && !S.dirty) S.me = S.profiles.get(S.meId);
     render();

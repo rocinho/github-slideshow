@@ -111,6 +111,12 @@ funktionieren neue Funktionen (z. B. der Wiederherstellungscode) nicht.
 | **Tauschpartner** | Alle anderen Sammler, sortiert nach Treffern. „Tausch passt“ heißt: beide haben etwas für den anderen. Antippen → Nummern auswählen → **Tausch vorschlagen**. Oben: „Wer hat Nr. 42?“ |
 | **Vorschläge** | Eingegangene Vorschläge annehmen oder ablehnen. Nach der Übergabe „Getauscht ✓“ tippen, dann werden die eigenen Listen automatisch angepasst. |
 
+**Mehrere Kinder, ein Handy:** *Mein Album → „+ Weiteres Album anlegen“*. Danach erscheint
+oben die Leiste „Album von: Paul | Mia“ zum Umschalten. Jedes Album hat eigene Listen,
+Tauschvorschläge und einen eigenen Wiederherstellungscode (für jedes Kind einen Screenshot).
+Neue Vorschläge beim gerade nicht gewählten Kind zeigt eine Zahl am Namen. Geschwister
+tauchen gegenseitig als Tauschpartner auf.
+
 **Benachrichtigungen:** Die App verschickt keine Push-Nachrichten. Nach dem Senden
 eines Vorschlags gibt es deshalb den Knopf „Per WhatsApp Bescheid sagen“.
 

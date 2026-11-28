@@ -90,6 +90,14 @@ p { margin: 0; }
 .kopf .kopf-hinweis { font-size: .78rem; opacity: .65; margin-top: 1px; }
 .kopf .kopf-hinweis:empty { display: none; }
 
+/* Profil-Umschalter (mehrere Alben auf einem Gerät) */
+#profilwahl { background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: env(safe-area-inset-top, 0px); z-index: 25; }
+.profilwahl-innen { max-width: 760px; margin: 0 auto; padding: 8px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px)); display: flex; align-items: center; gap: 10px; }
+.profilwahl-label { font: 700 .72rem var(--f-body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); flex: none; }
+.profilwahl-chips { display: flex; gap: 6px; overflow-x: auto; min-width: 0; padding: 4px 2px; }
+.profil-chip { flex: none; border: 1.5px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 999px; padding: 6px 14px; font-weight: 700; position: relative; display: inline-flex; align-items: center; gap: 6px; }
+.profil-chip[aria-pressed="true"] { background: var(--rot); border-color: var(--rot); color: var(--on-rot); }
+.profil-chip .zahl { background: var(--rot); color: var(--on-rot); border-radius: 999px; font: 700 .7rem/18px var(--f-body); min-width: 18px; padding: 0 5px; text-align: center; }
 #demo-hinweis { background: var(--gold-hell); color: var(--ink); font-size: .88rem; border-bottom: 1px solid var(--line); }
 #demo-hinweis > div { padding-block: 10px; }
 
