@@ -84,6 +84,12 @@ Daten bleiben erhalten, weil sie in Firebase liegen und nicht bei Netlify.
 **Alternative ohne Netlify:** Firebase Hosting (Link `mtv-sticker.web.app`) über die Kommandozeile:
 `npm install -g firebase-tools`, `firebase login`, im Ordner `firebase init hosting`, dann `firebase deploy`.
 
+### Neue Version hochladen (Update)
+
+Wenn sich `firestore.rules` geändert hat: **zuerst** die neuen Regeln in Firebase
+einfügen und veröffentlichen, **dann** den Ordner bei Netlify hochladen. Sonst
+funktionieren neue Funktionen (z. B. der Wiederherstellungscode) nicht.
+
 ## 6. Testen und in die Gruppe schicken
 
 1. Öffne den Link auf deinem Handy, leg ein Profil an und tipp ein paar fehlende Sticker an.
@@ -108,11 +114,19 @@ Daten bleiben erhalten, weil sie in Firebase liegen und nicht bei Netlify.
 **Benachrichtigungen:** Die App verschickt keine Push-Nachrichten. Nach dem Senden
 eines Vorschlags gibt es deshalb den Knopf „Per WhatsApp Bescheid sagen“.
 
-**Anderes Handy:** Das Profil hängt am Browser. Wer das Handy wechselt, tippt im
-alten Browser auf *Mein Album → Auf anderem Gerät nutzen* und gibt den Code auf dem
-neuen Handy ein. Wichtig: Wer den Link aus WhatsApp öffnet, landet manchmal in
-WhatsApps eigenem Browser. Am besten immer im gleichen Browser öffnen (Safari/Chrome)
-oder die App zum Home-Bildschirm hinzufügen.
+**Wie die App dich wiedererkennt:** Der Browser bekommt beim ersten Öffnen eine
+unsichtbare, anonyme Kennung. Nur diese Kennung darf das Profil ändern. Dazu bekommt
+jeder einen **Wiederherstellungscode** (z. B. `K7PM-3XQ9-TRWA`), der nach dem Anlegen
+groß angezeigt wird – Screenshot machen! Mit dem Code holt man sein Album auf jedes
+Handy zurück: Startseite → „Du hattest schon ein Profil?“. Später wieder anzeigen:
+*Mein Album → Wiederherstellungscode anzeigen*.
+
+Die App zeigt außerdem einen Tipp, sie auf den Home-Bildschirm zu legen. Das ist vor
+allem auf dem iPhone wichtig: Safari löscht Daten von Webseiten, die 7 Tage nicht
+geöffnet wurden, und Links aus WhatsApp öffnen in einem eigenen Mini-Browser.
+
+**Profil löschen:** *Mein Album → Mein Profil löschen*. Name, Kontakt und Listen
+werden geleert, der Wiederherstellungscode wird ungültig.
 
 **Ausprobieren ohne Firebase:** Solange in `config.js` `firebase: null` steht, läuft
 die App im Demo-Modus mit Beispiel-Sammlern. Die Daten bleiben dann nur im eigenen
@@ -120,7 +134,26 @@ Browser. Lokal starten: im Ordner `python3 -m http.server 8080` und
 <http://localhost:8080> öffnen.
 
 **Aufräumen nach der Saison:** In der Firebase-Konsole unter *Firestore Database*
-die Sammlungen `sammler`, `tausch` und `kopplung` löschen.
+alle Sammlungen löschen (`sammler`, `tausch`, `privat`, `wiederherstellung`, `beitritt`,
+ggf. `kopplung`). Das versprichst du auch im Datenschutzhinweis.
+
+## Datenschutz
+
+> Kein Rechtsrat – nur das, was für so eine private Tauschbörse üblich und sinnvoll ist.
+
+1. **Betreiber eintragen:** In `config.js` bei `betreiber` deinen Namen und bei
+   `kontaktEmail` eine E-Mail-Adresse eintragen. Die App zeigt daraus unten unter
+   **„Datenschutz“** einen fertigen Datenschutzhinweis an. Am besten eine eigene
+   Adresse nur dafür anlegen, die Angaben sieht jeder mit dem Link.
+2. **Standort prüfen:** Der Hinweis sagt „Datenbank-Standort Frankfurt“. Prüfe in
+   Firebase unter *Firestore Database*, ob dort `europe-west3` steht. Wenn nicht, den
+   Text in `app.js` (Funktion `datenschutzPanel`) anpassen.
+3. **Keine Datenweitergabe an Google Fonts & Co.:** Schriften und die Firebase-Bibliothek
+   liegen im App-Ordner (`fonts/`, `firebase/`). Beim Öffnen werden nur die eigene Seite
+   (Netlify) und die Firebase-Datenbank kontaktiert. Es gibt keine Analyse und kein Tracking.
+4. **Sparsam bleiben:** Vornamen oder Spitznamen reichen, die Kontaktangabe ist freiwillig.
+   Bei Kindern sollten die Eltern Bescheid wissen.
+5. **Löschen:** Jeder kann sein Profil selbst löschen. Nach der Saison löschst du alles.
 
 ## Wie viele können mitmachen?
 
@@ -144,5 +177,6 @@ Speichervorgang verschickt.
 |---|---|
 | „Anmeldung fehlgeschlagen … Anonym“ | Schritt 2: Anonyme Anmeldung ist nicht aktiviert. |
 | „Keine Verbindung … permission-denied“ | Schritt 3: Regeln nicht veröffentlicht oder unvollständig kopiert. |
+| Kein „Sichere deinen Code“ nach dem Anlegen | Die neuen Regeln (mit `wiederherstellung`) sind noch nicht veröffentlicht. |
 | Seite bleibt bei „Lade Tauschbörse …“ | Tippfehler in `config.js` (Komma oder Anführungszeichen vergessen). |
 | Seite leer, wenn man `index.html` doppelt anklickt | Die App muss über einen Webserver laufen (Schritt 5 oder `python3 -m http.server`). |

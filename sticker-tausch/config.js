@@ -6,6 +6,10 @@ window.TAUSCH_CONFIG = {
   untertitel: "Für das MTV-Sammelalbum 2026/27",
   hinweis: "Privat organisiert – kein Angebot des Vereins",
 
+  // Für den Datenschutzhinweis in der App (Pflicht): wer betreibt die Tauschbörse?
+  betreiber: "",      // z. B. "Max Mustermann"
+  kontaktEmail: "",   // z. B. "sticker-tausch@example.de"
+
   // Höchste Sticker-Nummer im Album (letzte Seite im Album nachschauen!)
   anzahlSticker: 424,
 

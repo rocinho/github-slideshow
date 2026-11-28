@@ -55,12 +55,14 @@ function parseNummern(txt) {
   return { nums: sortNum(nums), alle, falsch };
 }
 
-function genCode() {
+function genCode(laenge = 12) {
   const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-  const r = new Uint32Array(6);
+  const r = new Uint32Array(laenge);
   crypto.getRandomValues(r);
   return [...r].map((x) => abc[x % abc.length]).join("");
 }
+const codeZeigen = (c) => String(c || "").match(/.{1,4}/g)?.join("-") || "";
+const codeNormal = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 function genId() {
   return (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).replace(/-/g, "").slice(0, 20);
 }
@@ -124,15 +126,15 @@ function schlank(p) {
 
 // ---------------------------------------------------------------- Firebase
 async function firebaseApi(conf) {
-  const V = "10.12.2";
-  const base = `https://www.gstatic.com/firebasejs/${V}/`;
+  const base = new URL("./firebase/", import.meta.url).href; // Firebase liegt im eigenen Ordner (kein Abruf bei Google-CDN)
   const [A, U, F] = await Promise.all([
     import(base + "firebase-app.js"),
     import(base + "firebase-auth.js"),
     import(base + "firebase-firestore.js"),
   ]);
   const app = A.initializeApp(conf);
-  const auth = U.getAuth(app);
+  // Ohne Popup-/Redirect-Login: so lädt Firebase kein Zusatzskript von apis.google.com
+  const auth = U.initializeAuth(app, { persistence: [U.indexedDBLocalPersistence, U.browserLocalPersistence] });
   const db = F.getFirestore(app);
   if (CFG.emulator) { // nur für lokale Tests mit dem Firebase-Emulator
     U.connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
@@ -194,18 +196,35 @@ async function firebaseApi(conf) {
     },
     createTrade: (t) => F.addDoc(F.collection(db, "tausch"), { ...t, erstellt: F.serverTimestamp(), geaendert: F.serverTimestamp() }),
     updateTrade: (id, p) => F.updateDoc(F.doc(db, "tausch", id), { ...p, geaendert: F.serverTimestamp() }),
-    async createKopplung(pid) {
-      const code = genCode();
-      await F.setDoc(F.doc(db, "kopplung", code), { profil: pid, ablauf: F.Timestamp.fromMillis(Date.now() + 15 * 60e3) });
+    async meinCode(pid) {
+      const ref = F.doc(db, "privat", pid);
+      const s = await F.getDoc(ref);
+      if (s.exists() && s.data().code) return s.data().code;
+      const code = genCode(12);
+      await F.setDoc(F.doc(db, "wiederherstellung", code), { profil: pid });
+      await F.setDoc(ref, { code });
       return code;
     },
-    async claimKopplung(code) {
-      const s = await F.getDoc(F.doc(db, "kopplung", code));
-      if (!s.exists()) throw new Error("Diesen Code gibt es nicht. Groß-/Kleinschreibung egal, aber bitte genau abtippen.");
-      if (tsMs(s.data().ablauf) < Date.now()) throw new Error("Der Code ist abgelaufen. Lass dir auf dem anderen Handy einen neuen anzeigen.");
+    async wiederherstellen(code) {
+      const s = await F.getDoc(F.doc(db, "wiederherstellung", code));
+      if (!s.exists()) throw new Error("Diesen Code gibt es nicht. Bitte genau abtippen (Bindestriche sind egal).");
       const pid = s.data().profil;
-      await F.updateDoc(F.doc(db, "sammler", pid), { owners: F.arrayUnion(uid), kopplung: code });
+      await F.setDoc(F.doc(db, "beitritt", uid), { profil: pid, code });
+      await F.updateDoc(F.doc(db, "sammler", pid), { owners: F.arrayUnion(uid) });
       return pid;
+    },
+    async profilLoeschen(pid) {
+      try {
+        const s = await F.getDoc(F.doc(db, "privat", pid));
+        if (s.exists()) {
+          await F.deleteDoc(F.doc(db, "wiederherstellung", s.data().code)).catch(() => {});
+          await F.deleteDoc(s.ref);
+        }
+      } catch (e) { console.warn(e); }
+      // Inhalt leeren statt Dokument löschen, damit alle Geräte die Löschung mitbekommen
+      await F.updateDoc(F.doc(db, "sammler", pid), {
+        geloescht: true, name: "", kontakt: "", doppelte: {}, hab: [], fehlt: [], gesucht: [], owners: [], geaendert: F.serverTimestamp(),
+      });
     },
   };
 }
@@ -262,8 +281,9 @@ function demoApi() {
     watchTrades(pid, cb) { const e = [pid, cb]; tL.add(e); setTimeout(emit, 0); return () => tL.delete(e); },
     async createTrade(t) { const id = genId(); db.tausch[id] = { id, ...structuredClone(t), erstellt: Date.now() }; emit(); },
     async updateTrade(id, p) { Object.assign(db.tausch[id], p, { geaendert: Date.now() }); emit(); },
-    async createKopplung() { return genCode(); },
-    async claimKopplung() { throw new Error("Im Demo-Modus gibt es keine Geräte-Kopplung."); },
+    async meinCode(pid) { db.codes = db.codes || {}; db.codes[pid] = db.codes[pid] || genCode(12); emit(); return db.codes[pid]; },
+    async wiederherstellen() { throw new Error("Im Demo-Modus gibt es keine Wiederherstellung."); },
+    async profilLoeschen(pid) { Object.assign(db.sammler[pid], { geloescht: true, name: "", kontakt: "", doppelte: {}, hab: [], fehlt: [], owners: [] }); emit(); },
   };
 }
 
@@ -273,7 +293,7 @@ const S = {
   profiles: new Map(), trades: [], bereit: false, fehler: null,
   tab: "album", modus: "erfassen", quickOffen: false, sel: null, quick: "", quickFehler: "",
   partner: null, entwurf: { biete: new Set(), wunsch: new Set(), msg: "" }, gesendet: null,
-  suchNr: "", zeigeWeitere: false, kopplungCode: null, leerenBestaetigen: false,
+  suchNr: "", zeigeWeitere: false, code: null, zeigeCode: false, loeschenBestaetigen: false, datenschutz: false, leerenBestaetigen: false,
   ob: { name: "", kontakt: "", code: "", fehler: "", laeuft: false },
   dirty: false, ver: 0,
 };
@@ -419,10 +439,15 @@ function onboarding() {
   };
   const verbinden = async (e) => {
     e.preventDefault();
-    const code = ob.code.trim().toUpperCase().replace(/\s/g, "");
-    if (code.length !== 6) { ob.fehler = "Der Code hat 6 Zeichen."; render(); return; }
+    const code = codeNormal(ob.code);
+    if (code.length !== 12) { ob.fehler = "Der Wiederherstellungscode hat 12 Zeichen (z. B. ABCD-EFGH-JKMN)."; render(); return; }
     ob.laeuft = true; render();
-    try { mitProfilVerbinden(await S.api.claimKopplung(code)); toast("Profil übernommen"); }
+    try {
+      const id = await S.api.wiederherstellen(code);
+      lsSet("stickertausch-code-ok-" + id, "1"); // Code ist ja offensichtlich gesichert
+      mitProfilVerbinden(id);
+      toast("Willkommen zurück – dein Album ist wieder da");
+    }
     catch (err) { ob.fehler = err.message; ob.laeuft = false; render(); }
   };
   return [
@@ -441,12 +466,13 @@ function onboarding() {
         h("p", { class: "klein", text: "Name und Kontakt sehen alle, die den Link haben. Bitte keine Adresse eintragen." }),
         h("button", { class: "btn voll", type: "submit", disabled: ob.laeuft, text: ob.laeuft ? "Einen Moment …" : "Profil anlegen" }))),
     S.api.demo ? null : h("section", { class: "karte" },
-      h("h3", { class: "abschnitt-titel", text: "Schon ein Profil auf einem anderen Handy?" }),
-      h("p", { class: "klein", text: "Öffne dort „Mein Album“ → „Auf anderem Gerät nutzen“ und tippe den Code hier ein." }),
+      h("h3", { class: "abschnitt-titel", text: "Du hattest schon ein Profil?" }),
+      h("p", { class: "klein", text: "Gib deinen Wiederherstellungscode ein (steht auf deinem Screenshot). Dann ist dein Album sofort wieder da – auch auf einem neuen Handy." }),
       h("form", { class: "zeile", onsubmit: verbinden },
-        h("input", { type: "text", id: "ob-code", class: "wachsen", maxlength: "8", autocapitalize: "characters", placeholder: "6-stelliger Code", value: ob.code, oninput: (e) => (ob.code = e.target.value) }),
-        h("button", { class: "btn zweit", type: "submit", disabled: ob.laeuft, text: "Verbinden" }))),
+        h("input", { type: "text", id: "ob-code", class: "wachsen", maxlength: "20", autocapitalize: "characters", autocomplete: "off", placeholder: "XXXX-XXXX-XXXX", value: ob.code, oninput: (e) => (ob.code = e.target.value) }),
+        h("button", { class: "btn zweit", type: "submit", disabled: ob.laeuft, text: "Album holen" }))),
     ob.fehler ? h("p", { class: "fehler", text: ob.fehler }) : null,
+    fussLinks(),
   ];
 }
 
@@ -457,7 +483,39 @@ function mitProfilVerbinden(id) {
   S.me = p ? normProfil(p) : S.me;
   if (unsubTrades) unsubTrades();
   unsubTrades = S.api.watchTrades(id, (ts) => { S.trades = ts; render(); }, (e) => console.error(e));
+  S.code = null;
+  S.api.meinCode(id).then((c) => { S.code = c; render(); }).catch((e) => console.warn("Wiederherstellungscode nicht verfügbar", e));
   render();
+}
+
+// Hinweise oben im Album: Code sichern, App auf den Home-Bildschirm
+function hinweisKarten() {
+  const out = [];
+  if (S.code && !lsGet("stickertausch-code-ok-" + S.meId)) {
+    out.push(h("section", { class: "karte hinweis-karte" },
+      h("h2", { text: "Sichere deinen Code" }),
+      h("p", { text: "Mit diesem Code holst du dein Album auf jedes Handy zurück – auch wenn dieses verloren geht. Mach jetzt einen Screenshot." }),
+      h("p", { class: "code-gross", text: codeZeigen(S.code) }),
+      h("div", { class: "aktionen" },
+        h("button", { class: "btn leise", onclick: () => kopieren(codeZeigen(S.code)), text: "Kopieren" }),
+        h("button", { class: "btn", onclick: () => { lsSet("stickertausch-code-ok-" + S.meId, "1"); render(); }, text: "Hab ich gesichert" }))));
+  }
+  const standalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone;
+  if (!standalone && !lsGet("stickertausch-homescreen-ok")) {
+    const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    out.push(h("section", { class: "karte hinweis-karte leise" },
+      h("h3", { class: "abschnitt-titel", text: "Tipp: Als App auf den Home-Bildschirm" }),
+      h("p", { class: "klein", text: ios
+        ? "Öffne diese Seite in Safari, tippe unten auf „Teilen“ (Quadrat mit Pfeil) und dann „Zum Home-Bildschirm“. Starte die Tauschbörse danach immer über das neue Symbol – dann bleibt dein Album sicher gespeichert."
+        : "Tippe im Browser oben rechts auf ⋮ und dann „Zum Startbildschirm hinzufügen“ bzw. „App installieren“. Starte die Tauschbörse danach immer über das neue Symbol." }),
+      h("button", { class: "btn leise klein-btn", onclick: () => { lsSet("stickertausch-homescreen-ok", "1"); render(); }, text: "Erledigt / ausblenden" })));
+  }
+  return out;
+}
+
+function fussLinks() {
+  return h("p", { class: "fuss" },
+    h("button", { class: "link-btn", onclick: () => { S.datenschutz = true; render(); }, text: "Datenschutz" }));
 }
 
 // ---------- Album
@@ -541,6 +599,7 @@ function viewAlbum() {
   const seg = (id, text) => h("button", { "aria-pressed": String(ansicht === id), onclick: () => (id === "doppelt" ? (S.modus = "doppelt", render()) : wechsleErfassung(id)) }, text);
 
   return [
+    ...hinweisKarten(),
     h("div", { class: "stats" },
       h("div", { class: "stat gruen" }, h("b", { text: nochNichts ? "–" : me.hab.length }), h("span", { text: `von ${N} hab ich` })),
       h("div", { class: "stat rot" }, h("b", { text: nochNichts ? "–" : me.gesucht.length }), h("span", { text: "fehlen noch" })),
@@ -570,7 +629,7 @@ function viewAlbum() {
       h("div", { class: "aktionen" },
         h("a", { class: "btn zweit", href: waLink(teilenText), target: "_blank", rel: "noopener", text: "Liste in WhatsApp teilen" }),
         h("button", { class: "btn leise", onclick: () => kopieren(teilenText), text: "Liste kopieren" })),
-      S.api.demo ? null : kopplungBereich(),
+      codeBereich(),
       h("hr", { class: "trenner" }),
       h("button", {
         class: "btn leise klein-btn", onclick: () => {
@@ -578,21 +637,30 @@ function viewAlbum() {
           S.leerenBestaetigen = false;
           changeMe((m) => { m.doppelte = {}; m.hab = []; m.fehlt = []; });
           toast("Album zurückgesetzt");
-        }, text: S.leerenBestaetigen ? "Wirklich alles löschen? Nochmal tippen" : "Album zurücksetzen" })),
+        }, text: S.leerenBestaetigen ? "Wirklich alles löschen? Nochmal tippen" : "Album zurücksetzen" }),
+      h("button", {
+        class: "btn leise klein-btn", onclick: async () => {
+          if (!S.loeschenBestaetigen) { S.loeschenBestaetigen = true; render(); setTimeout(() => { S.loeschenBestaetigen = false; render(); }, 5000); return; }
+          S.loeschenBestaetigen = false;
+          try {
+            await S.api.profilLoeschen(S.meId);
+            try { localStorage.removeItem("stickertausch-profil"); localStorage.removeItem("stickertausch-code-ok-" + S.meId); } catch { /* egal */ }
+            location.reload();
+          } catch (e) { console.error(e); toast("Löschen hat nicht geklappt. Internet prüfen."); }
+        }, text: S.loeschenBestaetigen ? "Profil und alle Einträge endgültig löschen? Nochmal tippen" : "Mein Profil löschen" })),
+    fussLinks(),
   ];
 }
 
-function kopplungBereich() {
-  if (S.kopplungCode) {
-    return h("div", { class: "karte", style: "box-shadow:none;background:var(--gold-hell)" },
-      h("p", { text: "Tippe diesen Code auf dem anderen Handy ein (gilt 15 Minuten):" }),
-      h("p", { style: "font:800 2.2rem var(--f-display);letter-spacing:.15em", text: S.kopplungCode }));
-  }
-  return h("button", {
-    class: "btn leise", onclick: async () => {
-      try { S.kopplungCode = await S.api.createKopplung(S.meId); render(); setTimeout(() => { S.kopplungCode = null; render(); }, 15 * 60e3); }
-      catch (e) { toast("Code konnte nicht erstellt werden"); console.error(e); }
-    }, text: "Auf anderem Gerät nutzen" });
+function codeBereich() {
+  if (!S.code) return null;
+  if (!S.zeigeCode) return h("button", { class: "btn leise", onclick: () => { S.zeigeCode = true; render(); }, text: "Wiederherstellungscode anzeigen" });
+  return h("div", { class: "karte", style: "box-shadow:none;background:var(--gold-hell)" },
+    h("p", { class: "klein", text: "Dein Wiederherstellungscode – damit holst du dein Album auf jedes Handy (Startseite → „Du hattest schon ein Profil?“). Nicht weitergeben." }),
+    h("p", { class: "code-gross", text: codeZeigen(S.code) }),
+    h("div", { class: "aktionen" },
+      h("button", { class: "btn leise klein-btn", onclick: () => kopieren(codeZeigen(S.code)), text: "Kopieren" }),
+      h("button", { class: "btn leise klein-btn", onclick: () => { S.zeigeCode = false; render(); }, text: "Ausblenden" })));
 }
 
 function renderStepper() {
@@ -670,8 +738,38 @@ function oeffnePartner(id) {
   render();
 }
 
+function datenschutzPanel(el) {
+  const zu = () => { S.datenschutz = false; render(); };
+  const betreiber = CFG.betreiber || "[Name – bitte in config.js eintragen]";
+  const mail = CFG.kontaktEmail || "[E-Mail – bitte in config.js eintragen]";
+  const abs = (titel, ...texte) => h("section", { class: "karte" }, h("h3", { class: "abschnitt-titel", text: titel }), texte.map((t) => h("p", { text: t })));
+  el.replaceChildren(h("div", { class: "hinter", onclick: zu }),
+    h("div", { class: "panel", role: "dialog", "aria-modal": "true", "aria-label": "Datenschutz" },
+      h("div", { class: "panel-kopf" }, h("h2", { text: "Datenschutz" }), h("button", { class: "schliessen", "aria-label": "Schließen", onclick: zu, text: "✕" })),
+      abs("Wer betreibt die Tauschbörse?",
+        `${betreiber}, privat und ehrenamtlich. Kontakt: ${mail}. Die Tauschbörse ist kein Angebot des Vereins.`),
+      abs("Welche Daten werden gespeichert?",
+        "Der Name, den du eingibst (ein Vorname oder Spitzname reicht), und freiwillig eine Angabe, wie man dich erreicht.",
+        "Deine Sticker-Listen (fehlt, vorhanden, doppelt) und deine Tauschvorschläge.",
+        "Eine zufällige, anonyme Kennung deines Browsers, damit nur du dein Album ändern kannst. Wir erfahren dabei weder deine Telefonnummer noch deine E-Mail-Adresse."),
+      abs("Wer sieht meine Daten?",
+        "Alle, die den Link zur Tauschbörse haben, sehen deinen Namen, die Kontaktangabe und deine Sticker-Listen. Tauschvorschläge sehen nur die beiden Beteiligten in der App."),
+      abs("Wo liegen die Daten?",
+        "In Google Firebase (Google Ireland Ltd.), Datenbank-Standort Frankfurt. Google kann technische Daten auch in den USA verarbeiten; Google ist dafür nach dem EU-US Data Privacy Framework zertifiziert.",
+        "Die Seite selbst liegt bei Netlify (Netlify Inc., USA). Beim Aufruf verarbeitet Netlify wie jeder Webserver technisch nötige Daten wie deine IP-Adresse.",
+        "Schriften und Programmteile werden vom selben Server geladen, nicht von Google Fonts oder anderen Drittseiten."),
+      abs("Was wird auf meinem Handy gespeichert?",
+        "Die anonyme Kennung und ein Zwischenspeicher der Sticker-Listen, damit die App schnell lädt. Das ist technisch nötig. Es gibt keine Werbung, kein Tracking und keine Analyse-Cookies."),
+      abs("Wie lange?",
+        "Bis du dein Profil löschst (Mein Album → „Mein Profil löschen“). Spätestens nach Ende der Sammelsaison wird die ganze Tauschbörse gelöscht."),
+      abs("Deine Rechte",
+        "Du kannst Auskunft, Berichtigung und Löschung verlangen und dich bei einer Datenschutz-Aufsichtsbehörde beschweren. Name, Kontakt und Listen kannst du jederzeit selbst ändern oder löschen. Bei Kindern unter 16 sollten die Eltern Bescheid wissen."),
+    ));
+}
+
 function renderSheet() {
   const el = document.getElementById("sheet");
+  if (S.datenschutz) { el.hidden = false; document.body.classList.add("noscroll"); datenschutzPanel(el); return; }
   const p = S.partner && S.profiles.get(S.partner);
   el.hidden = !p;
   document.body.classList.toggle("noscroll", !!p);
@@ -757,7 +855,7 @@ function renderSheet() {
   el.replaceChildren(h("div", { class: "hinter", onclick: zu }), panel);
   panel.scrollTop = scroll;
 }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.partner) { S.partner = null; render(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && (S.partner || S.datenschutz)) { S.partner = null; S.datenschutz = false; render(); } });
 
 // ---------- Vorschläge
 function viewTausch() {
@@ -859,7 +957,7 @@ async function start() {
 
   let ersterSnapshot = true;
   S.api.watchProfiles(async (liste) => {
-    S.profiles = new Map(liste.map((p) => [p.id, normProfil(p)]));
+    S.profiles = new Map(liste.filter((p) => !p.geloescht).map((p) => [p.id, normProfil(p)]));
     if (ersterSnapshot) {
       ersterSnapshot = false;
       let id = lsGet("stickertausch-profil");
